@@ -1,0 +1,307 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { Hand, DECK, rankHand, compare, publicRecord } from '../src/engine.js';
+import { choose, baseline, equity, openingMix, readKey, review } from '../src/agents.js';
+import { ROOT, Store, DEFAULT_CONFIG, loadConfig, saveConfig, dbPath, migrate, acquireLock } from '../src/storage.js';
+import { createServer } from '../src/web.js';
+
+const rng = (seed = 42) => () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'riverroom-test-'));
+const makeRecord = h => ({ hand: h.dump(), session: 'test', opponent: 'practice', opponent_name: '测试陪练',
+  provider: 'baseline', model: 'baseline', strategy: '平衡', demo: false });
+async function cli(args, input = '', cwd = ROOT) {
+  const child = spawn(process.execPath, [path.join(ROOT, 'bin/riverroom.js'), ...args], { cwd, signal: AbortSignal.timeout(10000) });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', c => stdout += c); child.stderr.on('data', c => stderr += c);
+  child.stdin.end(input);
+  const [code] = await once(child, 'close'); return { code, stdout, stderr };
+}
+
+test('best-five ranking, kickers, wheel and two triplets', () => {
+  for (const [cards, rank] of [
+    ['As Ks Qs Js Ts 2d 3h', [8,14]], ['As 2s 3s 4s 5s Kd Kh', [8,5]],
+    ['Ah Ad Ac As Kh Qd Js', [7,14,13]], ['Ah Ad Ac Kh Kd Kc 2s', [6,14,13]],
+    ['Ah Jh 8h 5h 3h 2h Ks', [5,14,11,8,5,3]], ['Ah 2d 3c 4s 5h Kd Qc', [4,5]],
+    ['Ah Ad Ac Kh Qd Jc 2s', [3,14,13,12]], ['Ah Ad Kh Kd Qs Qd 2s', [2,14,13,12]],
+    ['Ah Ad Kh Qd Js 9c 2s', [1,14,13,12,11]], ['Ah Jd 9h 7d 5s 3c 2s', [0,14,11,9,7,5]],
+  ]) assert.deepEqual(rankHand(cards.split(' ')), rank);
+  assert.equal(compare(rankHand('Ah Ad Kh Qd Js 9c 2s'.split(' ')), rankHand('Ah Ad Kh Qd Ts 9c 2s'.split(' '))), 1);
+});
+
+test('heads-up order, big blind option and atomic invalid raises', () => {
+  const h = new Hand(); assert.equal(h.actor, 0);
+  for (const [action, amount] of [['check', null], ['raise', 3], ['raise', 201], ['raise', true], ['raise', 4.2], ['raise', '4']]) {
+    const before = h.dump(); assert.throws(() => h.act({ action, amount })); assert.deepEqual(h.dump(), before);
+  }
+  h.act({ action: 'call' }); assert.equal(h.actor, 1); assert.equal(h.street, 'preflop'); assert.equal(h.legal().call, 0);
+  h.act({ action: 'check' }); assert.equal(h.actor, 1); assert.equal(h.street, 'flop');
+  h.act({ action: 'check' }); h.act({ action: 'check' }); assert.equal(h.street, 'turn'); assert.equal(h.actor, 1);
+  const r = new Hand(); r.act({ action: 'raise', amount: 6 }); assert.equal(r.legal().raise_min, 10);
+  r.act({ action: 'raise', amount: 14 }); assert.equal(r.legal().raise_min, 22);
+});
+
+test('short all-ins, uncalled refund, folds and split pots', () => {
+  let h = new Hand({ stack: [200, 15] });
+  h.act({ action: 'raise', amount: 10 }); h.act({ action: 'raise', amount: 15 });
+  assert.ok(!h.legal().actions.includes('raise')); h.act({ action: 'call' });
+  assert.equal(h.done, true); assert.equal(h.result.pot, 30); assert.equal(h.stacks[0] + h.stacks[1], 215);
+  h = new Hand({ stack: [200, 20] }); h.act({ action: 'raise', amount: 200 });
+  const advice = baseline(h.view(h.actor), { random: rng(), samples: 5 });
+  assert.match(advice.reason, /45%/); // Exclude 180 uncallable chips from the pot odds.
+  h.act({ action: 'call' }); assert.deepEqual(h.result.refunds, [180, 0]); assert.equal(h.result.pot, 40);
+  h = new Hand(); h.act({ action: 'fold' }); assert.deepEqual(h.result.net, [-1, 1]);
+  h = new Hand(); h.act({ action: 'call' }); h.act({ action: 'check' });
+  h.street = 'river'; h.board = 'As Ks Qs Js Ts'.split(' '); h.hole = [['2d','3d'],['4h','5h']];
+  h.act({ action: 'check' }); h.act({ action: 'check' }); assert.deepEqual(h.result.winners, [0,1]); assert.deepEqual(h.result.net, [0,0]);
+});
+
+test('1,000 random hands terminate and conserve all chips', () => {
+  const random = rng(513);
+  for (let i = 0; i < 1000; i++) {
+    const h = new Hand({ stack: [2 + Math.floor(random() * 199), 2 + Math.floor(random() * 199)], button: i % 2, random });
+    let actions = 0;
+    while (!h.done) {
+      assert.equal(h.stacks[0] + h.stacks[1] + h.pot, h.starting[0] + h.starting[1]);
+      assert.ok(h.stacks.every(s => s >= 0));
+      const legal = h.legal(), action = legal.actions[Math.floor(random() * legal.actions.length)];
+      const amount = action === 'raise' ? legal.raise_min + Math.floor(random() * (legal.raise_max - legal.raise_min + 1)) : null;
+      h.act({ action, amount }); assert.ok(++actions < 80);
+    }
+    assert.equal(h.result.net[0] + h.result.net[1], 0);
+    assert.equal(h.stacks[0] + h.stacks[1], h.starting[0] + h.starting[1]);
+    assert.equal(new Set([...h.hole.flat(), ...h.board]).size, 4 + h.board.length);
+  }
+});
+
+test('baseline, range weights and reproducible review use only past information', () => {
+  const random = rng(9);
+  assert.equal(equity(['As','Ks'], ['Qs','Js','Ts'], 20, random), 1);
+  for (const a of DECK.filter(c => c[1] === 's')) for (const b of DECK.filter(c => c[1] === 'h')) {
+    assert.ok(Math.abs(Object.values(openingMix([a,b])).reduce((a,b) => a + b, 0) - 1) < 0.00001);
+  }
+  const h = new Hand({ random });
+  assert.throws(() => review(h.dump(), 0));
+  while (!h.done) h.act(baseline(h.view(h.actor), { random, samples: 20 }));
+  const original = review(h.dump(), 0), modified = h.dump();
+  modified.hole[1] = ['As', 'Ks']; modified.board = [];
+  assert.deepEqual(review(modified, 0), original);
+  assert.ok(h.snapshots[0].legal.actions.includes(original.action));
+});
+
+test('persistence, legacy migration and annotations survive further actions', () => {
+  const source = temp(), destination = temp(), file = path.join(source, 'config.json');
+  const config = loadConfig(file), store = new Store(dbPath(config, file));
+  try {
+    const h = new Hand(); h.act({ action: 'call' }); const record = makeRecord(h); store.save(record);
+    store.annotate(h.id, '已有复盘笔记', true);
+    const restored = Hand.restore(store.get(h.id).hand); assert.deepEqual(restored.dump(), h.dump());
+    restored.act({ action: 'check' }); record.hand = restored.dump(); store.save(record);
+    assert.equal(store.get(h.id).note, '已有复盘笔记');
+    assert.equal(migrate(source, destination), 1); assert.equal(migrate(source, destination), 0);
+    const migratedFile = path.join(destination, 'config.json'), migratedConfig = loadConfig(migratedFile);
+    assert.equal(migratedConfig.opponents.deepseek.api_key_file, path.join(source, 'deepseek-api-key'));
+    const target = new Store(dbPath(migratedConfig, migratedFile));
+    try { assert.equal(target.get(h.id).bookmarked, true); assert.equal(target.get(h.id).note, '已有复盘笔记'); } finally { target.close(); }
+    const publicView = publicRecord(record); assert.equal(publicView.hand.deck, undefined); assert.deepEqual(publicView.hand.hole[1], ['??','??']);
+    assert.equal(h.view(1).deck, undefined); assert.deepEqual(h.view(1).hole, h.hole[1]); assert.equal(h.view(1).history[0].reason, undefined);
+  } finally { store.close(); fs.rmSync(source, { recursive: true }); fs.rmSync(destination, { recursive: true }); }
+});
+
+test('config and labeled key files validate without overwriting valid config', () => {
+  const folder = temp(), file = path.join(folder, 'config.json'), keyFile = path.join(folder, 'key');
+  try {
+    const c = loadConfig(file), original = fs.readFileSync(file, 'utf8');
+    for (const change of [{ big_blind: true }, { default_opponent: 'constructor' }]) assert.throws(() => saveConfig(file, { ...c, ...change }));
+    assert.equal(fs.readFileSync(file, 'utf8'), original);
+    const bad = structuredClone(c); bad.opponents.llm.base_url = 'https://example.com?key=secret'; assert.throws(() => saveConfig(file, bad));
+    const key = 'sk-' + 'a'.repeat(24); fs.writeFileSync(keyFile, 'DeepSeek\n' + key + '\n'); assert.equal(readKey(keyFile), key);
+    fs.writeFileSync(keyFile, key + '\n' + key); assert.throws(() => readKey(keyFile));
+    fs.writeFileSync(keyFile, 'other-token\n'); assert.equal(readKey(keyFile), 'other-token');
+    c.opponents.deepseek.api_key = 'inline-key'; saveConfig(file, c);
+    assert.equal(loadConfig(file).opponents.deepseek.api_key, 'inline-key');
+    for (const key of [123, null, 'key\r\nheader']) {
+      c.opponents.deepseek.api_key = key; assert.throws(() => saveConfig(file, c));
+    }
+    assert.equal(loadConfig(file).opponents.deepseek.api_key, 'inline-key');
+  } finally { fs.rmSync(folder, { recursive: true }); }
+});
+
+test('model protocol, privacy, invalid output and HTTP errors', async () => {
+  const seen = []; let status = 200;
+  const server = http.createServer(async (req, res) => {
+    const chunks = []; for await (const c of req) chunks.push(c);
+    const body = JSON.parse(Buffer.concat(chunks).toString()); const view = JSON.parse(body.messages[1].content); seen.push(view);
+    const decision = { action: seen.length === 1 ? 'check' : 'raise', amount: 999999, reason: '简短摘要' };
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(decision) } }] }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  try {
+    const profile = { ...DEFAULT_CONFIG.opponents.llm, base_url: `http://127.0.0.1:${server.address().port}`, api_key_env: '' };
+    const h = new Hand(); h.act({ action: 'call' }); const result = await choose(h, profile);
+    assert.equal(result.source, 'llm'); assert.deepEqual(seen[0].hole, h.hole[1]);
+    for (const card of h.hole[0]) assert.ok(!JSON.stringify(seen[0]).includes(card));
+    assert.equal((await choose(h, profile)).source, 'fallback');
+    status = 401; const failure = await choose(h, profile); assert.equal(failure.error, '模型接口 HTTP 401');
+  } finally { server.close(); await once(server, 'close'); }
+});
+
+test('default CLI works outside project directory and resumes without Python', async () => {
+  const folder = temp();
+  try {
+    const first = await cli(['--home', folder, '--hands', '1'], 'q\n', os.tmpdir());
+    assert.equal(first.code, 0, first.stderr); assert.match(first.stdout, /对局已保存/);
+    const blocked = await cli(['--home', folder], '', os.tmpdir()); assert.equal(blocked.code, 1); assert.match(blocked.stderr, /--resume/);
+    const second = await cli(['--home', folder, '--resume', '--hands', '1'], 'invalid\nr 3\nf\n', os.tmpdir());
+    assert.equal(second.code, 0, second.stderr); assert.match(second.stdout, /输入无效/); assert.match(second.stdout, /净收益 -0.5 BB/);
+    const file = path.join(folder, 'config.json'), store = new Store(dbPath(loadConfig(file), file));
+    try { assert.equal(store.all()[0].hand.done, true); } finally { store.close(); }
+    const exportFile = path.join(folder, 'hands.json'); const exported = await cli(['--home', folder, 'export', exportFile]);
+    assert.equal(exported.code, 0, exported.stderr); assert.equal(JSON.parse(fs.readFileSync(exportFile))[0].hand.deck, undefined);
+    assert.equal((await cli(['--home', folder, 'export', exportFile])).code, 1);
+  } finally { fs.rmSync(folder, { recursive: true }); }
+});
+
+test('web serves replay, rejects foreign writes and saves notes/configuration', async () => {
+  const folder = temp(), file = path.join(folder, 'config.json'), config = loadConfig(file), store = new Store(dbPath(config, file));
+  config.opponents.deepseek.api_key = 'private-inline-key'; saveConfig(file, config);
+  const h = new Hand(); h.act({ action: 'fold' }); store.save(makeRecord(h));
+  const server = createServer(store, file); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`, get = async url => (await fetch(base + url)).json();
+  try {
+    const bootstrap = await get('/api/bootstrap'); assert.equal(bootstrap.hands.length, 1);
+    assert.ok(!JSON.stringify(bootstrap).includes('private-inline-key'));
+    assert.equal((await get('/api/hand?id=' + h.id)).hand.deck, undefined);
+    assert.equal((await get('/api/range')).length, 169);
+    assert.equal((await fetch(base + '/../config.json')).status, 404);
+    const body = JSON.stringify({ id: h.id, note: '范围练习', bookmarked: true });
+    assert.equal((await fetch(base + '/api/note', { method: 'POST', body })).status, 403);
+    const headers = { 'Content-Type': 'application/json', 'X-Poker-Token': bootstrap.token };
+    assert.equal((await fetch(base + '/api/note', { method: 'POST', headers: { ...headers, Origin: 'https://example.com' }, body })).status, 403);
+    assert.equal((await fetch(base + '/api/note', { method: 'POST', headers, body })).status, 200);
+    assert.equal((await get('/api/hand?id=' + h.id)).note, '范围练习');
+    const next = structuredClone(bootstrap.config); next.opponents.practice.strategy = '新的说明';
+    assert.equal((await fetch(base + '/api/config', { method: 'POST', headers, body: JSON.stringify(next) })).status, 200);
+    assert.equal(loadConfig(file).opponents.practice.strategy, '新的说明');
+    assert.equal(loadConfig(file).opponents.deepseek.api_key, 'private-inline-key');
+    next.opponents.deepseek.api_key = 'replacement-key';
+    const replaced = await (await fetch(base + '/api/config', { method: 'POST', headers, body: JSON.stringify(next) })).json();
+    assert.ok(!JSON.stringify(replaced).includes('replacement-key'));
+    assert.equal(loadConfig(file).opponents.deepseek.api_key, 'replacement-key');
+    next.opponents.deepseek.api_key = '';
+    assert.equal((await fetch(base + '/api/config', { method: 'POST', headers, body: JSON.stringify(next) })).status, 200);
+    assert.equal(loadConfig(file).opponents.deepseek.api_key, '');
+    const html = await (await fetch(base + '/')).text(); assert.ok(html.includes('riverroom web') || html.includes('riverroom'));
+    assert.ok(!html.includes('python3'));
+  } finally { server.closeAllConnections(); server.close(); await once(server, 'close'); store.close(); fs.rmSync(folder, { recursive: true }); }
+});
+
+test('single-writer lock is released and stale PIDs recover', () => {
+  const folder = temp(), file = path.join(folder, 'lock');
+  try {
+    const release = acquireLock(file); assert.throws(() => acquireLock(file)); release();
+    const again = acquireLock(file); again(); assert.ok(!fs.existsSync(file));
+    fs.writeFileSync(file, JSON.stringify({ pid: 2147483647 })); const recovered = acquireLock(file); recovered();
+  } finally { fs.rmSync(folder, { recursive: true }); }
+});
+
+test('riverroom web launches from any directory and repeated launch reuses the server', async () => {
+  const folder = temp();
+  const child = spawn(process.execPath, [path.join(ROOT, 'bin/riverroom.js'), 'web', '--home', folder, '--port', '0', '--no-open'], { cwd: os.tmpdir() });
+  let output = '', errors = '';
+  child.stderr.on('data', c => errors += c);
+  try {
+    const url = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('web startup timed out: ' + errors)), 5000);
+      child.stdout.on('data', c => { output += c; const match = output.match(/http:\/\/127\.0\.0\.1:\d+/); if (match) { clearTimeout(timer); resolve(match[0]); } });
+      child.once('exit', code => { clearTimeout(timer); reject(Error('web exited early: ' + code + errors)); });
+    });
+    assert.equal((await fetch(url + '/')).status, 200);
+    const second = await cli(['web', '--home', folder, '--no-open'], '', os.tmpdir());
+    assert.equal(second.code, 0, second.stderr); assert.match(second.stdout, /已运行/); assert.ok(second.stdout.includes(url));
+  } finally { child.kill('SIGTERM'); await once(child, 'close'); fs.rmSync(folder, { recursive: true }); }
+});
+
+test('API credentials use environment then inline key then file, without entering model prompts', async () => {
+  const folder=temp(), keyFile=path.join(folder,'key'), seen=[];
+  fs.writeFileSync(keyFile,'file-test-key');
+  const envName='RIVERROOM_TEST_KEY_'+process.pid;
+  const server=http.createServer(async(req,res)=>{
+    let body='';for await(const chunk of req)body+=chunk;
+    seen.push({authorization:req.headers.authorization,body});
+    res.setHeader('Content-Type','application/json');
+    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({action:'check',amount:null,reason:'过牌'})}}]}));
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  try {
+    const profile={...DEFAULT_CONFIG.opponents.llm,base_url:`http://127.0.0.1:${server.address().port}`,api_key:' inline-test-key ',api_key_env:envName,api_key_file:keyFile};
+    const hand=new Hand();hand.act({action:'call'});
+    process.env[envName]='environment-test-key';assert.equal((await choose(hand,profile)).source,'llm');
+    delete process.env[envName];assert.equal((await choose(hand,profile)).source,'llm');
+    profile.api_key='';assert.equal((await choose(hand,profile)).source,'llm');
+    assert.deepEqual(seen.map(x=>x.authorization),['Bearer environment-test-key','Bearer inline-test-key','Bearer file-test-key']);
+    assert.ok(seen.every(x=>!x.body.includes('test-key')));
+  } finally {delete process.env[envName];server.closeAllConnections();server.close();await once(server,'close');fs.rmSync(folder,{recursive:true});}
+});
+
+test('web plays, persists and resumes real hands with hidden cards, legal actions and shared CLI locking', async () => {
+  const folder=temp(), file=path.join(folder,'config.json'), config=loadConfig(file);
+  let releaseModel, modelStarted;
+  const modelGate=new Promise(resolve=>releaseModel=resolve), started=new Promise(resolve=>modelStarted=resolve);
+  let calls=0;
+  const model=http.createServer(async(req,res)=>{
+    let raw='';for await(const chunk of req)raw+=chunk;
+    const view=JSON.parse(JSON.parse(raw).messages[1].content);
+    assert.equal(req.headers.authorization,'Bearer web-play-test-key');
+    if(++calls===1){modelStarted();await modelGate;}
+    const action=view.legal.actions.includes('check')?'check':'call';
+    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({action,amount:null,reason:'只使用可见信息'})}}]}));
+  });
+  model.listen(0,'127.0.0.1');await once(model,'listening');
+  config.opponents.llm={...config.opponents.llm,base_url:`http://127.0.0.1:${model.address().port}`,api_key_env:'',api_key:'web-play-test-key'};
+  saveConfig(file,config);
+  const store=new Store(dbPath(config,file));
+  let server=createServer(store,file), base, headers;
+  async function listen(){server.listen(0,'127.0.0.1');await once(server,'listening');base=`http://127.0.0.1:${server.address().port}`;headers={'Content-Type':'application/json','X-Poker-Token':(await (await fetch(base+'/api/bootstrap')).json()).token};}
+  const get=async()=> (await fetch(base+'/api/play')).json();
+  const post=async(cmd,body)=>{const res=await fetch(base+'/api/play/'+cmd,{method:'POST',headers,body:JSON.stringify(body)});return {status:res.status,...await res.json()};};
+  const action=(state,name,amount=null)=>post('action',{id:state.record.hand.id,version:state.record.hand.actions.length,action:name,amount});
+  await listen();
+  try {
+    assert.equal((await get()).record,null);
+    assert.equal((await fetch(base+'/api/play/start',{method:'POST',body:'{}'})).status,403);
+    let state=await post('start',{opponent:'llm',previous_id:null});assert.equal(state.status,200);
+    const id=state.record.hand.id;
+    assert.equal(state.record.demo,false);assert.equal(state.record.hand.deck,undefined);assert.deepEqual(state.record.hand.hole[1],['??','??']);
+    assert.equal((await post('start',{opponent:'llm',previous_id:id})).status,400);
+    assert.equal((await action(state,'raise',1)).status,400);assert.equal(store.get(id).hand.actions.length,0);
+    const release=acquireLock(store.path+'.play.lock');
+    try{assert.equal((await action(state,'call')).status,400);}finally{release();}
+    const resumed=await cli(['--home',folder,'--resume'],'q\n');assert.equal(resumed.code,0);
+    store.annotate(id,'保留复盘笔记',true);
+    const pending=action(state,'call');await started;
+    assert.equal((await get()).busy,true);assert.equal((await action(state,'call')).status,400);
+    assert.deepEqual((await (await fetch(base+'/api/hand?id='+id)).json()).hand.hole[1],['??','??']);
+    assert.equal((await fetch(base+'/api/review?id='+id)).status,400);
+    releaseModel();state=await pending;assert.equal(state.status,200);assert.equal(state.record.note,'保留复盘笔记');
+    assert.equal(state.record.hand.street,'flop');assert.ok(state.record.hand.actions.filter(a=>a.player===1).every(a=>a.source==='llm'&&a.reason==='对局结束后可见'));
+    assert.ok(!JSON.stringify(state).includes('web-play-test-key'));
+    assert.equal((await post('action',{id,version:0,action:'call'})).status,400);
+    server.closeAllConnections();server.close();await once(server,'close');server=createServer(store,file);await listen();
+    assert.equal((await get()).record.hand.id,id);
+    state=await post('resume',{id,version:state.record.hand.actions.length});assert.equal(state.status,200);
+    for(let n=0;!state.record.hand.done&&n<12;n++)state=await action(state,state.record.hand.snapshots.at(-1).legal.actions.includes('check')?'check':'call');
+    assert.equal(state.record.hand.done,true);assert.equal(store.get(id).bookmarked,true);
+    assert.equal(state.record.hand.result.net.reduce((a,b)=>a+b),0);
+    assert.equal((await action(state,'check')).status,400);
+    assert.equal((await post('start',{opponent:'llm',previous_id:null})).status,400);
+    const next=await post('start',{opponent:'llm',previous_id:id});assert.equal(next.status,200);assert.equal(next.record.hand.button,1);
+    assert.equal((await action(next,'raise',next.record.hand.snapshots.at(-1).legal.raise_max)).status,200);
+  } finally {releaseModel();server.closeAllConnections();server.close();await once(server,'close');model.closeAllConnections();model.close();await once(model,'close');store.close();fs.rmSync(folder,{recursive:true});}
+});

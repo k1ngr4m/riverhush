@@ -1,0 +1,124 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { openingMix, review, choose } from './agents.js';
+import { RANKS, Hand, publicRecord, recordFor } from './engine.js';
+import { ROOT, loadConfig, saveConfig, profileFor, acquireLock } from './storage.js';
+
+const HIDDEN_KEY = '••••••••';
+export function publicConfig(config) {
+  const result = structuredClone(config);
+  for (const p of Object.values(result.opponents)) if (p.api_key) p.api_key = HIDDEN_KEY;
+  return result;
+}
+
+export function summaries(store) {
+  return store.all().map(r => {
+    const h = r.hand, pre = h.actions.filter(a => a.player === 0 && a.street === 'preflop');
+    return { id: h.id, created: h.created, hole: h.hole[0], board: h.board, button: h.button, bb: h.bb, done: h.done, result: h.result,
+      opponent: r.opponent, opponent_name: r.opponent_name, model: r.model, demo: r.demo, bookmarked: r.bookmarked,
+      vpip: pre.some(a => a.amount > 0), pfr: pre.some(a => a.action === 'raise'), fallbacks: h.actions.filter(a => a.source === 'fallback').length };
+  });
+}
+export function createServer(store, configFile) {
+  const token = randomBytes(32).toString('hex');
+  let playing = false;
+  const latest = () => {
+    const records = store.all().filter(r => !r.demo);
+    return records.find(r => !r.hand.done) || records[0] || null;
+  };
+  const playState = () => { const record = latest(); return { record: record ? publicRecord(record) : null, busy: playing }; };
+  async function play(command, body) {
+    // CLI holds this same lock; web actions hold it through the model response.
+    const release = acquireLock(store.path + '.play.lock');
+    playing = true;
+    try {
+      const config = loadConfig(configFile);
+      let record = latest(), hand, profile;
+      if (command === 'start') {
+        if (record && !record.hand.done) throw Error('已有未完成对局，请继续当前手牌');
+        if (body.previous_id !== (record?.hand.id || null)) throw Error('牌局已更新，请刷新后再开始');
+        profile = profileFor(config, body.opponent, configFile);
+        hand = new Hand({ stack: config.stack_bb * config.big_blind, smallBlind: config.small_blind, bigBlind: config.big_blind, button: record ? 1 - record.hand.button : 0 });
+        record = recordFor(hand, profile, body.opponent, randomUUID());
+      } else {
+        if (!record || record.hand.done || body.id !== record.hand.id || body.version !== record.hand.actions.length) throw Error('牌局已更新，请刷新后再操作');
+        hand = Hand.restore(record.hand);
+        profile = profileFor(config, record.opponent, configFile);
+        if (profile.provider !== record.provider) throw Error('对手类型已更改，请恢复原配置后继续');
+        Object.assign(profile, { name: record.opponent_name, strategy: record.strategy });
+        if (record.provider !== 'baseline') profile.model = record.model;
+        if (command === 'action') {
+          if (hand.actor !== 0) throw Error('请等待对手行动');
+          hand.act({ action: body.action, amount: body.amount ?? null });
+        }
+      }
+      record.hand = hand.dump(); store.save(record);
+      while (!hand.done && hand.actor === 1) {
+        hand.act(await choose(hand, profile));
+        record.hand = hand.dump(); store.save(record);
+      }
+      return { record: publicRecord(store.get(hand.id)), busy: false };
+    } finally { playing = false; release(); }
+  }
+  const server = http.createServer(async (req, res) => {
+    const send = (status, body, mime = 'application/json; charset=utf-8', attachment = false) => {
+      const data = mime.startsWith('application/json') ? JSON.stringify(body) : body;
+      res.writeHead(status, { 'Content-Type': mime, 'Content-Length': Buffer.byteLength(data), 'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+        ...(attachment ? { 'Content-Disposition': 'attachment; filename="riverroom-hands.json"' } : {}) });
+      res.end(data);
+    };
+    if (![ `localhost:${server.address().port}`, `127.0.0.1:${server.address().port}` ].includes(req.headers.host)) { send(403, { error: '仅允许本机访问' }); return; }
+    try {
+      const url = new URL(req.url, 'http://' + req.headers.host), query = url.searchParams;
+      if (req.method === 'GET') {
+        const staticFiles = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+        if (Object.hasOwn(staticFiles, url.pathname)) {
+          const [name, mime] = staticFiles[url.pathname]; send(200, fs.readFileSync(path.join(ROOT, 'web', name)), mime + '; charset=utf-8');
+        } else if (url.pathname === '/api/identity') send(200, { app: 'riverroom', configFile });
+        else if (url.pathname === '/api/bootstrap') send(200, { token, config: publicConfig(loadConfig(configFile)), hands: summaries(store) });
+        else if (url.pathname === '/api/hands') send(200, summaries(store));
+        else if (url.pathname === '/api/play') send(200, playState());
+        else if (url.pathname === '/api/hand') send(200, publicRecord(store.get(query.get('id'))));
+        else if (url.pathname === '/api/review') send(200, review(store.get(query.get('id')).hand, Number(query.get('step') || '0')));
+        else if (url.pathname === '/api/export') send(200, store.all().map(publicRecord), undefined, true);
+        else if (url.pathname === '/api/range') {
+          const ranks = [...RANKS].reverse();
+          send(200, ranks.flatMap((a, i) => ranks.map((b, j) => ({ label: i === j ? a + b : i < j ? a + b + 's' : b + a + 'o',
+            ...openingMix([a + 's', b + (i >= j ? 'h' : 's')]) }))));
+        } else send(404, { error: '页面不存在' });
+      } else if (req.method === 'POST') {
+        if (req.headers['x-poker-token'] !== token || (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)) { send(403, { error: '请求校验失败，请刷新页面' }); return; }
+        const chunks = []; let length = 0;
+        for await (const chunk of req) {
+          length += chunk.length; if (length > 100000) { send(413, { error: '请求过大' }); return; } chunks.push(chunk);
+        }
+        let body;
+        try { body = JSON.parse(Buffer.concat(chunks).toString()); } catch { throw Error('请求不是有效 JSON'); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw Error('请求格式无效');
+        if (['/api/play/start', '/api/play/action', '/api/play/resume'].includes(url.pathname)) {
+          send(200, await play(url.pathname.split('/').at(-1), body)); return;
+        } else if (url.pathname === '/api/note') store.annotate(body.id, body.note, body.bookmarked);
+        else if (url.pathname === '/api/config') {
+          const previous = loadConfig(configFile);
+          if (body.database !== previous.database) throw Error('修改数据库路径请编辑配置文件并重启服务');
+          for (const [id, p] of Object.entries(body.opponents || {})) {
+            if (p?.api_key === HIDDEN_KEY) {
+              if (!Object.hasOwn(previous.opponents, id) || !previous.opponents[id].api_key) throw Error('此对手没有可保留的密钥，请填写 api_key 或移除此字段');
+              p.api_key = previous.opponents[id].api_key;
+            }
+          }
+          saveConfig(configFile, body);
+          send(200, { ok: true, config: publicConfig(body) }); return;
+        } else { send(404, { error: '接口不存在' }); return; }
+        send(200, { ok: true });
+      } else send(405, { error: '不支持此请求方法' });
+    } catch (e) {
+      if (!res.headersSent) send(e.code ? 500 : 400, { error: e.code ? '本地文件或数据库操作失败，请检查权限' : e.message });
+    }
+  });
+  return server;
+}

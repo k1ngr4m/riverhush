@@ -1,0 +1,124 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import tls from 'node:tls';
+import { DECK, RANKS, compare, rankHand, secureRandom } from './engine.js';
+
+export function readKey(path) {
+  const text = fs.readFileSync(path, 'utf8').trim();
+  if (!/[\r\n]/.test(text)) return text;
+  const keys = text.match(/\bsk-[A-Za-z0-9_-]{16,}\b/g) || [];
+  if (keys.length !== 1) throw Error('密钥文件包含多行内容，无法识别唯一密钥');
+  return keys[0];
+}
+export function equity(hole, board, samples = 500, random = secureRandom) {
+  const remaining = DECK.filter(c => !hole.includes(c) && !board.includes(c));
+  let wins = 0;
+  for (let n = 0; n < samples; n++) {
+    const cards = [...remaining], draw = [];
+    for (let i = 0; i < 7 - board.length; i++) draw.push(cards.splice(Math.floor(random() * cards.length), 1)[0]);
+    const full = [...board, ...draw.slice(2)];
+    const cmp = compare(rankHand([...hole, ...full]), rankHand([...draw.slice(0, 2), ...full]));
+    wins += cmp > 0 ? 1 : cmp === 0 ? 0.5 : 0;
+  }
+  return wins / samples;
+}
+export function openingMix(hole) {
+  const [hi, lo] = hole.map(c => RANKS.indexOf(c[0]) + 2).sort((a, b) => b - a);
+  const strength = (hi + lo) / 28 + (hi === lo ? 0.28 : 0) + (hole[0][1] === hole[1][1] ? 0.08 : 0) + (hi - lo === 1 ? 0.05 : 0);
+  const raise = Math.min(0.97, Math.max(0.1, (strength - 0.25) * 1.35));
+  const fold = Math.max(0, (0.6 - strength) * 0.9);
+  return { raise, call: 1 - raise - fold, fold };
+}
+export function baseline(view, { random = secureRandom, samples = 240 } = {}) {
+  const { legal, player: p } = view, call = legal.call;
+  // ponytail: uniform opponent range, replace with range-weighted sampling or a solver when strategy quality warrants it.
+  const eq = equity(view.hole, view.board, samples, random);
+  const uncallable = Math.max(0, Math.max(...view.bets) - view.bets[p] - view.stacks[p]);
+  const pot = view.pot - uncallable, odds = call ? call / (pot + call) : 0, roll = random();
+  let action = call ? 'call' : 'check';
+  if (view.street === 'preflop' && !view.history.length && p === view.button) {
+    const mix = openingMix(view.hole);
+    action = roll < mix.raise ? 'raise' : roll > 1 - mix.fold ? 'fold' : 'call';
+  } else if (call && eq < odds + 0.07 && roll > 0.1) action = 'fold';
+  else if (legal.actions.includes('raise') && (eq > 0.68 || (eq < 0.42 && roll < 0.13))) action = 'raise';
+  else if (!call && legal.actions.includes('raise') && eq > 0.53 && roll < 0.45) action = 'raise';
+  if (!legal.actions.includes(action)) action = call ? 'call' : 'check';
+  const amount = action === 'raise' ? Math.min(legal.raise_max, Math.max(legal.raise_min,
+    view.bets[p] + call + Math.max(view.big_blind, Math.round((pot + call) * 0.67)))) : null;
+  return { action, amount, source: 'baseline', equity: eq,
+    reason: `均匀随机范围权益约 ${(eq * 100).toFixed(0)}%；跟注所需权益 ${(odds * 100).toFixed(0)}%。采用平衡启发式混合动作，非 GTO 解算。` };
+}
+
+const ca = [...tls.getCACertificates('default')];
+if (process.platform === 'darwin' && fs.existsSync('/etc/ssl/cert.pem')) ca.push(fs.readFileSync('/etc/ssl/cert.pem', 'utf8'));
+const httpsAgent = new https.Agent({ ca, proxyEnv: process.env });
+const httpAgent = new http.Agent({ proxyEnv: process.env });
+export function chatRequest(url, body, key, seconds) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url), transport = target.protocol === 'https:' ? https : http;
+    const headers = { 'Content-Type': 'application/json' };
+    if (key) headers.Authorization = 'Bearer ' + key;
+    const request = transport.request(target, { method: 'POST', headers,
+      agent: ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) ? false : target.protocol === 'https:' ? httpsAgent : httpAgent,
+      signal: AbortSignal.timeout(seconds * 1000) }, response => {
+      const chunks = []; let length = 0;
+      response.on('data', data => {
+        length += data.length;
+        if (length > 1_000_000) request.destroy(Error('响应过大'));
+        else chunks.push(data);
+      });
+      response.on('error', reject);
+      response.on('end', () => {
+        if (response.statusCode !== 200) { reject(Error(`模型接口 HTTP ${response.statusCode}`)); return; }
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString())); } catch { reject(Error('模型响应不是 JSON')); }
+      });
+    });
+    request.on('error', reject);
+    request.end(JSON.stringify(body)); // HTTP redirects are deliberately not followed; credentials stay at the configured endpoint.
+  });
+}
+export async function choose(hand, profile) {
+  const view = hand.view(hand.actor);
+  if (profile.provider === 'baseline') return baseline(view);
+  const started = Date.now();
+  try {
+    let key = (process.env[profile.api_key_env] || '').trim();
+    if (!key) key = (profile.api_key || '').trim();
+    if (!key && profile.api_key_file) key = readKey(profile.api_key_file);
+    if ((profile.api_key_env || profile.api_key_file) && !key) throw Error('未配置 API Key');
+    const system = `You play heads-up no-limit Texas Hold'em against a human. Use only the supplied visible state. ` +
+      `All amounts are integer chips. A raise amount is the TOTAL street contribution, not the increment. ` +
+      `Choose ONLY a legal action. Return one JSON object: {"action":"fold|check|call|raise","amount":null,"reason":"简短的中文决策摘要"}. ` +
+      `For raises, amount must be an integer within raise_min and raise_max. No markdown. Strategy: ${profile.strategy}`;
+    const body = { ...profile.parameters, model: profile.model, messages: [
+      { role: 'system', content: system }, { role: 'user', content: JSON.stringify(view) }] };
+    const result = await chatRequest(profile.base_url.replace(/\/+$/, '') + '/chat/completions', body, key, profile.timeout_seconds);
+    const content = result.choices[0].message.content.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
+    const decision = JSON.parse(content);
+    hand.validate(decision.action, decision.amount);
+    if (typeof (decision.reason ?? '') !== 'string') throw Error('reason 必须为文本');
+    return { action: decision.action, amount: decision.amount ?? null, source: 'llm', reason: (decision.reason || '').slice(0, 1000),
+      model: profile.model, latency_ms: Date.now() - started };
+  } catch (e) {
+    const error = /^模型接口 HTTP \d+$/.test(e.message) ? e.message : e.code === 'ENOENT' ? '找不到密钥文件，请检查 api_key_file' :
+      e.message === '未配置 API Key' ? e.message : '模型超时、连接或响应校验失败';
+    return { ...baseline(view), source: 'fallback', error, latency_ms: Date.now() - started };
+  }
+}
+export function review(hand, step) {
+  if (!hand.done) throw Error('对局结束后才能生成复盘建议');
+  if (!Number.isInteger(step) || step < 0 || step >= hand.snapshots.length) throw Error('节点不存在');
+  const s = hand.snapshots[step], p = s.actor;
+  if (p === null) return { summary: '本节点没有待执行决策。选择行动前的节点查看权益与赔率。' };
+  // Seed is only for repeatable study sampling, never for live shuffling.
+  let seed = [...`${hand.id}:${step}`].reduce((v, c) => (Math.imul(v, 31) + c.charCodeAt(0)) >>> 0, 1);
+  const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+  const view = { player: p, hole: hand.hole[p], board: s.board, street: s.street, button: hand.button, big_blind: hand.bb,
+    stacks: s.stacks, bets: s.bets, pot: s.pot, legal: s.legal, history: hand.actions.slice(0, s.action_count) };
+  const advice = baseline(view, { random, samples: 1000 }), call = s.legal.call;
+  const pot = s.pot - Math.max(0, Math.max(...s.bets) - s.bets[p] - s.stacks[p]);
+  return { ...advice, player: p, pot_odds: call ? call / (pot + call) : 0,
+    spr: pot ? Math.min(...s.stacks) / pot : 0, samples: 1000,
+    summary: '仅使用该玩家当时可见信息；权益以均匀随机对手范围估算，约 ±3 个百分点（95% 最大抽样误差）。范围假设误差另计，不提供 GTO 评分或 EV 损失。' };
+}

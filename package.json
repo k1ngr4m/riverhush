@@ -1,0 +1,16 @@
+{
+  "name": "riverroom-poker",
+  "version": "1.0.0",
+  "description": "Play heads-up poker against LLMs in your terminal, study hands in a local web app.",
+  "type": "module",
+  "bin": { "riverroom": "bin/riverroom.js" },
+  "engines": { "node": ">=24.9.0" },
+  "files": ["bin/", "src/", "web/", "config.example.json", "README.md"],
+  "scripts": {
+    "start": "node bin/riverroom.js",
+    "web": "node bin/riverroom.js web",
+    "test": "node --test test/*.test.js"
+  },
+  "license": "UNLICENSED",
+  "private": true
+}
