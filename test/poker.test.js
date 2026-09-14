@@ -10,7 +10,7 @@ import { Hand, DECK, rankHand, compare, publicRecord, recordFor, nextRecord } fr
 import { choose, baseline, equity, openingMix, review } from '../src/agents.js';
 import { ROOT, Store, DEFAULT_CONFIG, loadConfig, saveConfig, dbPath, migrate, acquireLock } from '../src/storage.js';
 import { strategyPresets, seatStrategies, seatProfile, validatePlayerTypes } from '../src/strategies.js';
-import { createServer } from '../src/web.js';
+import { createGameServer as createServer } from '../src/web.js';
 
 const rng = (seed = 42) => () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
 const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'riverhush-test-'));
@@ -268,42 +268,6 @@ test('web serves replay, rejects foreign writes and saves notes/configuration', 
   } finally { server.closeAllConnections(); server.close(); await once(server, 'close'); store.close(); fs.rmSync(folder, { recursive: true }); }
 });
 
-test('public web requires authentication on pages and APIs and preserves origin checks', async () => {
-  const folder = temp(), file = path.join(folder, 'config.json'), config = loadConfig(file), store = new Store(dbPath(config, file));
-  const publicOrigin = 'http://49.235.23.27:8080', password = 'test-password-long-enough';
-  // Node fetch replaces Host; use HTTP directly to exercise the public virtual host.
-  const fetch = (url, options = {}) => new Promise((resolve, reject) => {
-    const req = http.request(url, { method: options.method || 'GET', headers: options.headers }, res => {
-      let body = ''; res.setEncoding('utf8'); res.on('data', chunk => body += chunk);
-      res.on('end', () => resolve({ status: res.statusCode, headers: { get: key => res.headers[key] }, json: async () => JSON.parse(body) }));
-      res.on('error', reject);
-    });
-    req.on('error', reject); req.end(options.body);
-  });
-  assert.throws(() => createServer(store, file, { publicOrigin, password: '' }), /16/);
-  assert.throws(() => createServer(store, file, { publicOrigin: publicOrigin + '/path', password }), /来源/);
-  const server = createServer(store, file, { publicOrigin, password });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const headers = { Host: '49.235.23.27:8080', Authorization: 'Basic ' + Buffer.from('riverhush:' + password).toString('base64') };
-  try {
-    for (const endpoint of ['/', '/app.js', '/api/bootstrap', '/api/identity', '/api/export']) {
-      const response = await fetch(base + endpoint, { headers: { Host: headers.Host } });
-      assert.equal(response.status, 401); assert.match(response.headers.get('www-authenticate'), /Basic/);
-    }
-    assert.equal((await fetch(base, { headers: { ...headers, Authorization: 'Basic wrong' } })).status, 401);
-    assert.equal((await fetch(base, { headers: { ...headers, Host: 'evil.example' } })).status, 403);
-    assert.equal((await fetch(base, { headers })).status, 200);
-    const bootstrap = await (await fetch(base + '/api/bootstrap', { headers })).json();
-    assert.ok(!JSON.stringify(bootstrap).includes(password));
-    const post = { method: 'POST', headers: { ...headers, Origin: publicOrigin, 'X-Poker-Token': bootstrap.token }, body: JSON.stringify(bootstrap.config) };
-    assert.equal((await fetch(base + '/api/config', post)).status, 200);
-    assert.equal((await fetch(base + '/api/config', { ...post, headers: { ...post.headers, Origin: 'http://evil.example' } })).status, 403);
-    assert.equal((await fetch(base + '/api/config', { ...post, headers: { ...post.headers, Authorization: '' } })).status, 401);
-    assert.equal((await fetch(base + '/api/config', { ...post, headers: { ...post.headers, 'X-Poker-Token': '' } })).status, 403);
-  } finally { server.closeAllConnections(); server.close(); await once(server, 'close'); store.close(); fs.rmSync(folder, { recursive: true }); }
-});
-
 test('single-writer lock is released and stale PIDs recover', () => {
   const folder = temp(), file = path.join(folder, 'lock');
   try {
@@ -313,9 +277,9 @@ test('single-writer lock is released and stale PIDs recover', () => {
   } finally { fs.rmSync(folder, { recursive: true }); }
 });
 
-for (const host of ['', '0.0.0.0']) test(`riverhush web launches and reuses the server (host=${host || 'default'})`, async () => {
+for (const [host, invocation] of [['', ''], ['0.0.0.0', ''], ['', 'test-systemd']]) test(`riverhush web launches and reuses the server (host=${host || 'default'}, systemd=${Boolean(invocation)})`, async () => {
   const folder = temp();
-  const child = spawn(process.execPath, [path.join(ROOT, 'bin/riverhush.js'), 'web', '--home', folder, '--port', '0', '--no-open'], { cwd: os.tmpdir(), env: { ...process.env, RIVERHUSH_HOST: host } });
+  const child = spawn(process.execPath, [path.join(ROOT, 'bin/riverhush.js'), 'web', '--foreground', '--home', folder, '--port', '0', '--no-open'], { cwd: os.tmpdir(), env: { ...process.env, RIVERHUSH_HOST: host, INVOCATION_ID: invocation } });
   let output = '', errors = '';
   child.stderr.on('data', c => errors += c);
   try {
@@ -336,8 +300,11 @@ for (const host of ['', '0.0.0.0']) test(`riverhush web launches and reuses the 
       assert.equal(await status(new URL(url).host), 200);
       assert.equal(await status('untrusted.example'), 403);
     }
-    const second = await cli(['web', '--home', folder, '--no-open'], '', os.tmpdir());
-    assert.equal(second.code, 0, second.stderr); assert.match(second.stdout, /已运行/); assert.ok(second.stdout.includes(url));
+    if (invocation) assert.equal(fs.existsSync(path.join(folder, 'web.json')), false);
+    else {
+      const second = await cli(['web', '--foreground', '--home', folder, '--no-open'], '', os.tmpdir());
+      assert.equal(second.code, 0, second.stderr); assert.match(second.stdout, /已运行/); assert.ok(second.stdout.includes(url));
+    }
   } finally { child.kill('SIGTERM'); await once(child, 'close'); fs.rmSync(folder, { recursive: true }); }
 });
 
@@ -642,7 +609,8 @@ test('CLI shows every seat position for 2–9 players and rotated buttons in bot
       rows.slice(0, labels.length).forEach((row, p) => {
         assert.ok(row.includes(' · ' + labels[(p - button + labels.length) % labels.length] + ' | '), row);
       });
-      store.discard(hand.id);
+      // AI may finish the hand before the human turn; remove this test fixture either way.
+      store.db.prepare('DELETE FROM hands WHERE id=?').run(hand.id);
     }
   } finally { store.close(); fs.rmSync(home, { recursive: true, force: true }); }
 });
@@ -670,4 +638,14 @@ test('continuous table keeps settled chips, handles short blinds and stops at bu
     const fresh=await cli(['--home',folder,'--new-session','--hands','1'],'q\n');assert.equal(fresh.code,0,fresh.stderr);
     assert.deepEqual(store.all().find(r=>!r.hand.done).hand.starting,[2500,2500]);
   } finally {store.close();fs.rmSync(folder,{recursive:true,force:true});}
+});
+
+
+test('CLI version matches package metadata', async () => {
+  const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  for (const flag of ['-v', '--version']) {
+    const result = await cli([flag], '', os.tmpdir());
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.stdout.trim(), `riverhush ${version}`);
+  }
 });

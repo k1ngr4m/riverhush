@@ -80,6 +80,10 @@ docker run --rm -it --init -v riverhush-data:/data riverhush:local play
 
 ## Ubuntu 服务器与 SSH 对战
 
+已安装 `/etc/systemd/system/riverhush.service` 的 Linux 服务器上，直接执行 `riverhush web` 会调用 `sudo systemctl start riverhush.service`（可能提示 sudo 密码），启动后即可关闭 SSH。端口、数据目录沿用服务配置；修改配置后执行 `sudo systemctl restart riverhush`。服务内部运行不会再次调用 systemctl。
+
+systemd 模式不再需要 `web.env` 或 `web.json`。升级旧服务时，删除服务文件中的 `EnvironmentFile=/home/ubuntu/.riverhush/web.env` 和旧密码环境变量，再执行 `sudo systemctl daemon-reload`、`sudo systemctl restart riverhush`。本机前台模式仍使用自动生成的 `web.json` 识别运行端口。未安装 systemd 服务时，`riverhush web` 保持原来的前台启动方式；已安装服务但需要临时前台运行时使用 `riverhush web --foreground --port 7006 --no-open`，并先停止占用同一牌库的服务。
+
 可以把程序、模型配置和全部对战记录放在服务器，电脑只负责 SSH 终端和浏览器显示。以下以 `ubuntu@49.235.23.27` 为例，服务器需已安装 Git 和 Docker Compose，且 `ubuntu` 用户有 Docker 使用权限。
 
 在本机登录，然后在服务器部署：
@@ -126,12 +130,11 @@ ssh -t ubuntu@49.235.23.27 'cd ~/riverhush && docker compose stop riverhush && d
 
 ### 直接通过服务器 IP 和端口访问
 
-在服务器的项目目录创建 `.env`（已被 Git 忽略），填入以下内容，把密码替换为自己生成的至少 16 字符长密码：
+在服务器的项目目录创建 `.env`（已被 Git 忽略），填入以下内容：
 
 ```dotenv
 RIVERHUSH_BIND=0.0.0.0
 RIVERHUSH_PUBLIC_ORIGIN=http://49.235.23.27:7006
-RIVERHUSH_WEB_PASSWORD=替换为你自己的至少16字符随机密码
 ```
 
 然后执行：
@@ -141,11 +144,34 @@ chmod 600 .env
 docker compose up -d --build
 ```
 
-在云服务器安全组允许 TCP 7006 入站；若启用了 UFW，也需允许该端口。打开 <http://49.235.23.27:7006>，浏览器会弹出登录框：用户名固定为 `riverhush`，密码是 `.env` 中设置的值。页面和全部 API 都需要认证；未设置足够长的密码时，公网模式拒绝启动。这个密码与模型 API Key 独立，所有登录者共用同一份牌桌和数据。
-
+在云服务器安全组允许 TCP 7006 入站；若启用了 UFW，也需允许该端口。打开 <http://49.235.23.27:7006>，在网页注册自己的账号并登录。每个账号独立保存牌桌、记录和模型配置。
 HTTP 不加密登录密码和对战内容。长期公网使用应在 HTTPS 反向代理后访问，设置 `RIVERHUSH_PUBLIC_ORIGIN=https://你的域名`，让代理保留原始 Host，并将 `RIVERHUSH_BIND` 改回 `127.0.0.1`；也可使用上面的 SSH 隧道加密访问。
 
-不用 Docker 时，在服务器安装 Node.js 24.9+ 后也可执行 `RIVERHUSH_HOST=0.0.0.0 RIVERHUSH_PUBLIC_ORIGIN=http://49.235.23.27:7006 RIVERHUSH_WEB_PASSWORD='你的长密码' riverhush web --no-open --port 7006`。原生 CLI 与 Web 默认共用服务器用户的 `~/.riverhush`；不要与 Docker 数据卷混用。
+不用 Docker 时，在服务器安装 Node.js 24.9+ 后也可执行 `RIVERHUSH_HOST=0.0.0.0 RIVERHUSH_PUBLIC_ORIGIN=http://49.235.23.27:7006 riverhush web --no-open --port 7006`。账号数据位于服务器用户的 `~/.riverhush/users/`；不要与 Docker 数据卷混用。
+
+## 用户注册与登录
+
+Web 使用用户名和密码注册、登录，支持退出登录；不再使用 `RIVERHUSH_WEB_PASSWORD` 或浏览器 Basic Auth。用户名为 3–32 位英文字母、数字、横线或下划线（不区分大小写），密码为 12–128 个字符。注册后自动进入自己的工作空间，默认使用离线陪练。
+
+账号和会话保存在 `~/.riverhush/accounts.sqlite3`，每个用户的配置和牌库保存在 `~/.riverhush/users/<账号 ID>/`。密码使用随机盐和 scrypt 哈希保存，登录会话有效期为 7 天，服务重启仍有效，退出立即撤销当前会话。HTTPS 部署会给 Cookie 添加 Secure 标记。备份时保留整个 `~/.riverhush` 目录。
+
+用户在「模型与策略」填写自己的 API Key；网页账号不能读取服务器环境变量，只能连接公网 HTTPS 模型接口。旧版 CLI 数据和模型密钥保留在原目录，不会自动分配给第一个注册者。
+
+SSH 登录服务器后，可使用网页账号的数据进行终端对战或导出（SSH 用户本身拥有这些本地数据的访问权限）：
+
+```sh
+riverhush --user alice
+riverhush --user alice --resume
+riverhush export hands.json --user alice
+```
+
+将旧版记录导入你已注册的账号：
+
+```sh
+riverhush migrate ~/.riverhush --user alice
+```
+
+迁移保留原数据，不覆盖账号的配置；请在网页重新填写自己的模型密钥。不传 `--user` 的 CLI 继续使用旧版数据目录。
 
 ## 数据与原版本迁移
 

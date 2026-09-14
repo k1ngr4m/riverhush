@@ -9,7 +9,6 @@ services:
     command: ["web", "--no-open", "--port", "7006"]
     environment:
       RIVERHUSH_PUBLIC_ORIGIN: ${RIVERHUSH_PUBLIC_ORIGIN:-}
-      RIVERHUSH_WEB_PASSWORD: ${RIVERHUSH_WEB_PASSWORD:-}
     volumes:
       - riverhush-data:/data
 

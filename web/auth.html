@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%2398d6b2'/%3E%3Ctext x='12' y='48' font-family='Georgia' font-size='55' font-style='italic' fill='%2314291e'%3Er.%3C/text%3E%3C/svg%3E">
+  <title>登录 · 听河 Riverhush</title>
+  <link rel="stylesheet" href="/style.css"><script src="/auth.js" defer></script>
+</head>
+<body class="auth-page">
+  <main class="auth-panel">
+    <a class="brand" href="/" aria-label="听河首页"><span class="brand-mark">r.</span><span>听河<small>RIVERHUSH</small></span></a>
+    <span class="tiny-label">PLAY. REFLECT. REPEAT.</span>
+    <h1 id="auth-title">回到你的牌桌</h1>
+    <p id="auth-description">登录后继续对局，查看你的记录与模型配置。</p>
+    <form id="auth-form">
+      <label for="username">用户名</label>
+      <input id="username" name="username" autocomplete="username" pattern="[A-Za-z0-9_\-]{3,32}" minlength="3" maxlength="32" required aria-describedby="username-help">
+      <small id="username-help">3–32 位英文字母、数字、横线或下划线</small>
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required aria-describedby="password-help">
+      <small id="password-help">12–128 个字符</small>
+      <div id="confirm-field" hidden><label for="confirm-password">确认密码</label><input id="confirm-password" type="password" autocomplete="new-password" minlength="12" maxlength="128"></div>
+      <p id="auth-error" role="alert" hidden></p>
+      <button id="auth-submit" class="primary" type="submit">登录</button>
+    </form>
+    <button id="auth-toggle" class="text-button" type="button">还没有账号？创建账号</button>
+    <p class="fine">每个账号拥有独立的牌桌、对战记录和模型配置。</p>
+  </main>
+</body>
+</html>

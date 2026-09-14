@@ -43,6 +43,7 @@ async function api(url, body) {
   const options = body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json','X-Poker-Token':token},body:JSON.stringify(body)};
   const res = await fetch(url,options);
   const data = await res.json();
+  if (res.status === 401) { window.location.replace('/auth'); throw Error('登录已过期'); }
   if (!res.ok) throw Error(data.error || '本地服务请求失败');
   return data;
 }
@@ -77,7 +78,7 @@ function renderPlay(){
   $('#play-board').innerHTML=(h?.board||[]).map(c=>cardHTML(c)).join('')+'<span class="card placeholder" aria-label="尚未发出"></span>'.repeat(5-(h?.board.length||0));
   $('#play-caption').textContent=h?(h.done?'本手已保存':`你已投入 ${num(h.bets[0]/h.bb)} BB · 对手 ${num(h.bets.slice(1).reduce((a,b)=>a+b,0)/h.bb)} BB`):'准备就绪，即可发牌';
   $('#play-turn').textContent=waiting?'模型处理中…':active?(s.actor===0?'轮到你行动':'等待继续'):'READY';
-  $('#play-status').textContent=live?.paused?'对局已暂存到本机，可以关闭页面；下次点击「继续当前对局」。':waiting?'正在处理行动，模型可能需要一些时间…':active?(s.actor===0?'轮到你了。选择下面的动作。':'点击「继续当前对局」让模型行动。'):h?(h.stacks.some(s=>s===0)?'有玩家筹码已输光，请重新开桌。':'本手结束，下一手继承当前筹码；重新开桌才会重置。'):'选择对手，点击「开始对局」。';
+  $('#play-status').textContent=live?.paused?'对局已暂存到服务器，可以关闭页面；下次点击「继续当前对局」。':waiting?'正在处理行动，模型可能需要一些时间…':active?(s.actor===0?'轮到你了。选择下面的动作。':'点击「继续当前对局」让模型行动。'):h?(h.stacks.some(s=>s===0)?'有玩家筹码已输光，请重新开桌。':'本手结束，下一手继承当前筹码；重新开桌才会重置。'):'选择对手，点击「开始对局」。';
   $('#play-start').hidden=Boolean(active);$('#play-start').disabled=waiting||!liveLoaded;
   $('#play-start').textContent=h?'继续下一手（继承筹码）':'开始对局';
   if(h?.done&&h.stacks.some(s=>s===0))$('#play-start').disabled=true;
@@ -306,7 +307,7 @@ $('#model-form').onsubmit=async e=>{
     const p=editingModel===null?{provider:'openai-compatible'}:structuredClone(config.opponents[editingModel]);
     p.name=value('name');p.strategy=value('strategy');
     if(p.provider!=='baseline'){
-      Object.assign(p,{base_url:value('url'),model:value('model'),api_key_env:value('key-env'),timeout_seconds:Number(value('timeout')),parameters:JSON.parse(value('parameters'))});
+      Object.assign(p,{base_url:value('url'),model:value('model'),api_key_env:'',timeout_seconds:Number(value('timeout')),parameters:JSON.parse(value('parameters'))});
     }
     const next={...config,opponents:{...config.opponents,[id]:p},default_opponent:$('#model-default').checked?id:config.default_opponent};
     settingsSaving=true;$('#save-model').disabled=true;$('#cancel-model').disabled=true;
@@ -401,12 +402,19 @@ document.addEventListener('keydown',e=>{
   if(e.code==='Space'){e.preventDefault();togglePlay();}
 });
 window.addEventListener('beforeunload',e=>{if(noteDirty||settingsDirty||settingsSaving){e.preventDefault();e.returnValue='';}});
+$('#logout').onclick=async()=>{
+  try {
+    const response=await fetch('/api/auth/logout',{method:'POST',headers:{'X-Riverhush-Auth':'1'}});
+    if(!response.ok)throw Error('退出失败，请重试');
+    noteDirty=false;settingsDirty=false;window.location.replace('/auth');
+  }catch(e){error(e.message);}
+};
 (async()=>{
   try{
-    const data=await api('/api/bootstrap');({config,token,hands}=data);strategyPresets=data.strategies;
+    const data=await api('/api/bootstrap');({config,token,hands}=data);strategyPresets=data.strategies;$('#account-name').textContent=data.user?.username||'';
     source=hands.some(h=>!h.demo)?'real':hands.some(h=>h.demo)?'demo':'real';
     stats();listHands();renderSettings();
     await refreshPlay();
     if(filteredHands().length)await selectHand(filteredHands()[0].id);
-  }catch(e){error('无法连接本地服务：'+e.message);$('#data-description').textContent='请确认 riverhush web 正在运行';}
+  }catch(e){error('无法连接服务：'+e.message);$('#data-description').textContent='请确认 riverhush web 正在运行';}
 })();

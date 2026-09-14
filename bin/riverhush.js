@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 if (process.versions.node.split('.').map(Number)[0] < 24 ||
@@ -154,14 +154,12 @@ function openBrowser(url) {
 }
 async function web(options, store, configFile) {
   const stateFile = path.join(path.dirname(configFile), 'web.json');
-  if (fs.existsSync(stateFile)) {
+  if (!process.env.INVOCATION_ID && fs.existsSync(stateFile)) {
     const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
     if (Number.isInteger(state.port) && state.port > 0 && state.port <= 65535) {
       const url = `http://127.0.0.1:${state.port}`;
       try {
-        const password = process.env.RIVERHUSH_WEB_PASSWORD;
-        const response = await fetch(url + '/api/identity', { signal: AbortSignal.timeout(1000),
-          headers: password ? { Authorization: 'Basic ' + Buffer.from('riverhush:' + password).toString('base64') } : {} });
+        const response = await fetch(url + '/api/identity', { signal: AbortSignal.timeout(1000) });
         const identity = await response.json();
         if (identity.app === 'riverhush' && identity.configFile === configFile) {
           console.log('对局与复盘工作台已运行：' + url); if (!options['no-open']) openBrowser(url); return;
@@ -176,7 +174,7 @@ async function web(options, store, configFile) {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(options.port, process.env.RIVERHUSH_HOST || '127.0.0.1', resolve); });
   } catch (e) { release(); throw Error(e.code === 'EADDRINUSE' ? `端口 ${options.port} 已被占用，请使用 riverhush web --port 8090` : '无法启动本地服务'); }
   const port = server.address().port, url = `http://127.0.0.1:${port}`;
-  fs.writeFileSync(stateFile, JSON.stringify({ port }), { mode: 0o600 });
+  if (!process.env.INVOCATION_ID) fs.writeFileSync(stateFile, JSON.stringify({ port }), { mode: 0o600 });
   console.log(`对局与复盘工作台：${process.env.RIVERHUSH_PUBLIC_ORIGIN || url}\n数据：${store.path}\n终端对战：riverhush\nCtrl+C 停止网页服务`);
   if (!options['no-open']) openBrowser(url);
   await new Promise(resolve => server.once('close', resolve));
@@ -185,19 +183,37 @@ async function web(options, store, configFile) {
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     players: { type: 'string' }, opponent: { type: 'string' }, hands: { type: 'string', default: '20' }, resume: { type: 'boolean' }, 'new-session': { type: 'boolean' },
-    home: { type: 'string' }, port: { type: 'string', default: '8080' }, 'no-open': { type: 'boolean' },
+    home: { type: 'string' }, user: { type: 'string' }, port: { type: 'string' }, 'no-open': { type: 'boolean' }, foreground: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, seed: { type: 'string', default: '42' },
   } });
-  if (values.version) { console.log('riverhush 1.0.1'); return; }
+  if (values.version) { console.log('riverhush ' + JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version); return; }
   if (values.help) {
-    console.log(`听河 · Riverhush · CLI 德州与本地复盘\n\nriverhush                         在终端与默认模型对战\nriverhush --opponent deepseek      选择对手\nriverhush --resume                 继续已保存对局\nriverhush web                     启动并打开网页对局与复盘\nriverhush web --port 8090          指定端口\nriverhush web --no-open            只启动服务\nriverhush models                  列出对手\nriverhush demo --hands 12          生成演示数据\nriverhush export hands.json        导出记录（不会覆盖已有文件）\nriverhush migrate /旧项目目录      导入旧配置和数据库\n\n选项：--new-session（重置筹码开新桌）、--players 6（2–9 人）、--hands 20、--home /数据目录\n数据默认保存在 ~/.riverhush，可用 RIVERHUSH_HOME 覆盖。`); return;
+    console.log(`听河 · Riverhush · CLI 德州与本地复盘\n\nriverhush                         在终端与默认模型对战\nriverhush --opponent deepseek      选择对手\nriverhush --resume                 继续已保存对局\nriverhush web                     启动并打开网页对局与复盘\nriverhush web --port 8090          指定端口\nriverhush web --no-open            只启动服务\nriverhush web --foreground         跳过 systemd，临时前台运行\nriverhush models                  列出对手\nriverhush demo --hands 12          生成演示数据\nriverhush export hands.json        导出记录（不会覆盖已有文件）\nriverhush migrate /旧项目目录      导入旧配置和数据库\n\n选项：--user 用户名（使用对应网页账号数据）、--new-session（重置筹码开新桌）、--players 6（2–9 人）、--hands 20、--home /数据目录\n数据默认保存在 ~/.riverhush，可用 RIVERHUSH_HOME 覆盖。`); return;
   }
   const command = positionals[0] || 'play';
   if (!['play', 'web', 'models', 'demo', 'export', 'migrate'].includes(command)) throw Error('未知命令，使用 riverhush --help');
   if (positionals.length > (['export', 'migrate'].includes(command) ? 2 : 1)) throw Error('命令参数过多，使用 riverhush --help');
+  if (command === 'web' && process.platform === 'linux' && !process.env.INVOCATION_ID && !values.foreground &&
+      fs.existsSync('/etc/systemd/system/riverhush.service')) {
+    if (values.user) throw Error('Web 请通过网页登录账号');
+    if (values.port || values.home || process.env.RIVERHUSH_HOME || process.env.RIVERROOM_HOME) {
+      throw Error('已安装 systemd 服务：端口和数据目录由服务配置管理；临时前台运行请加 --foreground');
+    }
+    const result = process.getuid() === 0
+      ? spawnSync('systemctl', ['start', 'riverhush.service'], { stdio: 'inherit' })
+      : spawnSync('sudo', ['systemctl', 'start', 'riverhush.service'], { stdio: 'inherit' });
+    if (result.error || result.status !== 0) throw Error('启动失败，请运行 sudo systemctl status riverhush 查看原因');
+    console.log('Web 已交由 systemd 后台运行，可以关闭 SSH。\n查看状态：sudo systemctl status riverhush\n修改配置后重启：sudo systemctl restart riverhush');
+    return;
+  }
   const defaultHome = path.join(os.homedir(), '.riverhush'), legacyHome = path.join(os.homedir(), '.riverroom');
-  const home = path.resolve(values.home || process.env.RIVERHUSH_HOME || process.env.RIVERROOM_HOME ||
+  let home = path.resolve(values.home || process.env.RIVERHUSH_HOME || process.env.RIVERROOM_HOME ||
     (!fs.existsSync(defaultHome) && fs.existsSync(legacyHome) ? legacyHome : defaultHome));
+  if (values.user) {
+    if (command === 'web') throw Error('Web 通过网页登录账号；--user 用于 CLI 对战、导出和迁移');
+    const { accountHome } = await import('../src/accounts.js');
+    home = accountHome(home, values.user);
+  }
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   if (command === 'migrate') {
     if (!positionals[1]) throw Error('用法：riverhush migrate /旧项目目录');
@@ -206,7 +222,7 @@ async function main() {
   const configFile = path.join(home, 'config.json'), config = loadConfig(configFile);
   language = config.language;
   const store = new Store(dbPath(config, configFile));
-  const options = { ...values, players: Number(values.players ?? config.players), hands: Number(values.hands), port: Number(values.port) };
+  const options = { ...values, players: Number(values.players ?? config.players), hands: Number(values.hands), port: Number(values.port ?? '8080') };
   try {
     if (!Number.isInteger(options.players) || options.players < 2 || options.players > 9) throw Error('人数须为 2–9 的整数');
     if (!Number.isInteger(options.hands) || options.hands < 1 || options.hands > 10000) throw Error('手数须为 1–10000');

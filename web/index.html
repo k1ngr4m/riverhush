@@ -21,10 +21,10 @@
       <button class="nav" data-page="settings"><svg class="nav-symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6M16 14v6"/></svg>模型与策略</button>
     </nav>
     <div class="sidebar-tip"><span class="tiny-label">PLAY. REFLECT. REPEAT.</span><p>终端与网页都能对局，<br>每一手自动存档。</p><button class="text-button start-cli">打开对局指南 ↗</button></div>
-    <div class="sidebar-bottom"><span class="status-dot"></span>本地工作空间<small>对战记录保存在这台电脑</small></div>
+    <div class="sidebar-bottom"><span class="status-dot"></span>个人工作空间<small>对战记录保存在服务器</small></div>
   </aside>
   <main id="main">
-    <header class="topbar"><div>工作空间 <span>/</span> <b id="breadcrumb">开始对局</b></div><div class="top-actions"><span class="local-label">LOCAL ONLY</span><button id="refresh" class="quiet">刷新数据</button></div></header>
+    <header class="topbar"><div>工作空间 <span>/</span> <b id="breadcrumb">开始对局</b></div><div class="top-actions"><span class="local-label" id="account-name"></span><button id="logout" class="quiet">退出登录</button><button id="refresh" class="quiet">刷新数据</button></div></header>
     <div id="error" role="alert" hidden></div>
     <section id="page-play" class="page">
       <div class="page-heading"><div><h1>与模型对局</h1><p id="play-rules">双人无限注德州 · 训练筹码 · 每手自动保存</p></div><button class="secondary start-cli">CLI 对局指南 ↗</button></div>
@@ -49,7 +49,7 @@
           </div>
         </section>
         <aside class="play-aside">
-          <section class="panel play-setup"><div class="panel-heading"><h2>你的牌桌</h2><span class="tag">2–9 PLAYERS</span></div><label for="play-players">牌桌人数（含你）</label><select id="play-players"><option value="">使用配置人数</option><option value="2">2 人 · 你 + 1 位电脑</option><option value="3">3 人 · 你 + 2 位电脑</option><option value="4">4 人 · 你 + 3 位电脑</option><option value="5">5 人 · 你 + 4 位电脑</option><option value="6">6 人 · 你 + 5 位电脑</option><option value="7">7 人 · 你 + 6 位电脑</option><option value="8">8 人 · 你 + 7 位电脑</option><option value="9">9 人 · 你 + 8 位电脑</option></select><label for="play-small-blind">小盲（筹码）</label><input id="play-small-blind" type="number" min="1" max="10000" step="1" required><label for="play-big-blind">大盲（筹码）</label><input id="play-big-blind" type="number" min="2" max="20000" step="1" required><label for="play-starting-stack">起始资金（每人筹码）</label><input id="play-starting-stack" type="number" min="1" max="20000000" step="1" required><label for="play-opponent">默认对手（用于 profile 座位）</label><select id="play-opponent"></select><p id="play-strategy" class="fine"></p><div class="seat-types-heading"><h3>各座位对手</h3><button id="play-random-types" class="text-button" type="button">全部随机</button></div><div id="play-player-types"></div><p class="fine">每个座位使用所选对手的模型、密钥和策略。随机从已配置对手中抽取，每手固定，可重复。默认配置位于 config.json 的 player_types。</p><button id="play-start" class="primary" disabled>开始对局</button><button id="play-new-session" class="secondary" hidden>重置筹码，重新开桌</button><button id="play-resume" class="primary" hidden>继续当前对局</button><button id="play-save" class="secondary" hidden>暂存对局</button><button id="play-sync" class="text-button">刷新当前牌局</button><p class="fine">每步自动保存到本机；暂存后可关闭页面，下次点击「继续当前对局」。也可以在终端使用 riverhush --resume 继续。</p></section>
+          <section class="panel play-setup"><div class="panel-heading"><h2>你的牌桌</h2><span class="tag">2–9 PLAYERS</span></div><label for="play-players">牌桌人数（含你）</label><select id="play-players"><option value="">使用配置人数</option><option value="2">2 人 · 你 + 1 位电脑</option><option value="3">3 人 · 你 + 2 位电脑</option><option value="4">4 人 · 你 + 3 位电脑</option><option value="5">5 人 · 你 + 4 位电脑</option><option value="6">6 人 · 你 + 5 位电脑</option><option value="7">7 人 · 你 + 6 位电脑</option><option value="8">8 人 · 你 + 7 位电脑</option><option value="9">9 人 · 你 + 8 位电脑</option></select><label for="play-small-blind">小盲（筹码）</label><input id="play-small-blind" type="number" min="1" max="10000" step="1" required><label for="play-big-blind">大盲（筹码）</label><input id="play-big-blind" type="number" min="2" max="20000" step="1" required><label for="play-starting-stack">起始资金（每人筹码）</label><input id="play-starting-stack" type="number" min="1" max="20000000" step="1" required><label for="play-opponent">默认对手（用于 profile 座位）</label><select id="play-opponent"></select><p id="play-strategy" class="fine"></p><div class="seat-types-heading"><h3>各座位对手</h3><button id="play-random-types" class="text-button" type="button">全部随机</button></div><div id="play-player-types"></div><p class="fine">每个座位使用所选对手的模型、密钥和策略。随机从已配置对手中抽取，每手固定，可重复。默认配置位于 config.json 的 player_types。</p><button id="play-start" class="primary" disabled>开始对局</button><button id="play-new-session" class="secondary" hidden>重置筹码，重新开桌</button><button id="play-resume" class="primary" hidden>继续当前对局</button><button id="play-save" class="secondary" hidden>暂存对局</button><button id="play-sync" class="text-button">刷新当前牌局</button><p class="fine">每步自动保存到你的账号；暂存后可关闭页面，下次点击「继续当前对局」。也可以在终端使用 riverhush --user 你的用户名 --resume 继续。</p></section>
           <section class="panel actions-panel"><div class="panel-heading"><h2>本手行动</h2><span class="muted">自动记录</span></div><div id="play-history" class="action-list"><p class="fine">发牌后显示行动记录</p></div></section>
         </aside>
       </div>
@@ -98,7 +98,7 @@
       <div id="model-cards" class="model-cards"></div>
       <p id="settings-status" class="settings-status" role="status"></p>
       <section id="model-panel" class="panel config-panel" hidden>
-        <div class="panel-heading"><h2 id="model-title">编辑模型</h2><span class="tag">保存到本机</span></div>
+        <div class="panel-heading"><h2 id="model-title">编辑模型</h2><span class="tag">保存到你的账号</span></div>
         <form id="model-form">
           <fieldset class="model-fields"><legend>对手信息</legend>
             <label>对手标识<input id="model-id" required pattern="[a-zA-Z0-9_-]{1,40}" maxlength="40" placeholder="例如 deepseek" autocomplete="off"><small>用于 riverhush --opponent 标识；保存后不可改名。</small></label>
@@ -107,7 +107,7 @@
           <fieldset id="connection-fields" class="model-fields"><legend>模型连接 · OpenAI 兼容接口</legend>
             <label>API 地址<input id="model-url" type="url" required placeholder="https://api.deepseek.com" autocomplete="off"><small>填写基础地址，不需要 /chat/completions。</small></label>
             <label>模型名称<input id="model-model" required placeholder="deepseek-flash" autocomplete="off"></label>
-            <label>密钥环境变量<input id="model-key-env" pattern="[A-Za-z_][A-Za-z0-9_]*" placeholder="例如 DEEPSEEK_API_KEY" autocomplete="off"><small>填变量名。读取顺序：环境变量 → config.json 的 api_key；本机免鉴权可都留空。</small></label>
+            <label hidden>密钥环境变量<input id="model-key-env" pattern="[A-Za-z_][A-Za-z0-9_]*" placeholder="例如 DEEPSEEK_API_KEY" autocomplete="off"><small>填变量名。读取顺序：环境变量 → config.json 的 api_key；本机免鉴权可都留空。</small></label>
             <label>请求超时（秒）<input id="model-timeout" type="number" required min="1" max="120" step="1"></label>
           </fieldset>
           <fieldset class="model-fields"><legend>对战策略</legend>

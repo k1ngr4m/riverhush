@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
-import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { openingMix, review, choose } from './agents.js';
 import { RANKS, Hand, publicRecord, recordFor, nextRecord } from './engine.js';
-import { ROOT, loadConfig, saveConfig, profileFor, acquireLock } from './storage.js';
+import { ROOT, DEFAULT_CONFIG, Store, dbPath, loadConfig, saveConfig, profileFor, acquireLock } from './storage.js';
+
+import { Accounts, SESSION_SECONDS } from './accounts.js';
 
 import { strategyPresets, seatProfile } from './strategies.js';
 
@@ -23,14 +25,7 @@ export function summaries(store) {
       vpip: pre.some(a => a.amount > 0), pfr: pre.some(a => a.action === 'raise'), fallbacks: h.actions.filter(a => a.source === 'fallback').length };
   });
 }
-export function createServer(store, configFile, { publicOrigin = process.env.RIVERHUSH_PUBLIC_ORIGIN || '', password = process.env.RIVERHUSH_WEB_PASSWORD || '' } = {}) {
-  if (publicOrigin) {
-    const url = new URL(publicOrigin);
-    if (!['http:', 'https:'].includes(url.protocol) || url.origin !== publicOrigin) throw Error('RIVERHUSH_PUBLIC_ORIGIN 须为完整来源地址，例如 http://49.235.23.27:8080（末尾无斜杠）');
-    if (password.length < 16) throw Error('公网 Web 必须设置至少 16 字符的 RIVERHUSH_WEB_PASSWORD');
-  }
-  const digest = value => createHash('sha256').update(value).digest();
-  const credentials = password ? digest('Basic ' + Buffer.from('riverhush:' + password).toString('base64')) : null;
+export function createGameServer(store, configFile, { publicOrigin = '', accountMode = false } = {}) {
   const token = randomBytes(32).toString('hex');
   let playing = false;
   const latest = () => {
@@ -82,7 +77,8 @@ export function createServer(store, configFile, { publicOrigin = process.env.RIV
       }
       record.hand = hand.dump(); store.save(record);
       while (!hand.done && hand.actor !== 0) {
-        hand.act(await choose(hand, seatProfile(record, config.opponents, hand.actor)));
+        const profile = seatProfile(record, config.opponents, hand.actor);
+        hand.act(await choose(hand, accountMode ? { ...profile, api_key_env: '', publicOnly: true } : profile));
         record.hand = hand.dump(); store.save(record);
       }
       return { record: publicRecord(store.get(hand.id)), busy: false };
@@ -97,11 +93,7 @@ export function createServer(store, configFile, { publicOrigin = process.env.RIV
         ...(attachment ? { 'Content-Disposition': 'attachment; filename="riverhush-hands.json"' } : {}) });
       res.end(data);
     };
-    if (![ `localhost:${server.address().port}`, `127.0.0.1:${server.address().port}`, ...(publicOrigin ? [new URL(publicOrigin).host] : []) ].includes(req.headers.host)) { send(403, { error: '访问地址未授权' }); return; }
-    if (credentials && !timingSafeEqual(credentials, digest(req.headers.authorization || ''))) {
-      res.setHeader('WWW-Authenticate', 'Basic realm="Riverhush", charset="UTF-8"');
-      send(401, { error: '请使用 riverhush 和网页访问密码登录' }); return;
-    }
+    if (![ `localhost:${(server.address()?.port || req.socket.localPort)}`, `127.0.0.1:${(server.address()?.port || req.socket.localPort)}`, ...(publicOrigin ? [new URL(publicOrigin).host] : []) ].includes(req.headers.host)) { send(403, { error: '访问地址未授权' }); return; }
     try {
       const url = new URL(req.url, 'http://' + req.headers.host), query = url.searchParams;
       if (req.method === 'GET') {
@@ -109,7 +101,7 @@ export function createServer(store, configFile, { publicOrigin = process.env.RIV
         if (Object.hasOwn(staticFiles, url.pathname)) {
           const [name, mime] = staticFiles[url.pathname]; send(200, fs.readFileSync(path.join(ROOT, 'web', name)), mime + '; charset=utf-8');
         } else if (url.pathname === '/api/identity') send(200, { app: 'riverhush', configFile });
-        else if (url.pathname === '/api/bootstrap') send(200, { token, strategies: strategyPresets, config: publicConfig(loadConfig(configFile)), hands: summaries(store) });
+        else if (url.pathname === '/api/bootstrap') send(200, { token, user: req.account ? { username: req.account.username } : null, strategies: strategyPresets, config: publicConfig(loadConfig(configFile)), hands: summaries(store) });
         else if (url.pathname === '/api/hands') send(200, summaries(store));
         else if (url.pathname === '/api/play') send(200, playState());
         else if (url.pathname === '/api/hand') send(200, publicRecord(store.get(query.get('id'))));
@@ -134,6 +126,7 @@ export function createServer(store, configFile, { publicOrigin = process.env.RIV
           send(200, await play(url.pathname.split('/').at(-1), body)); return;
         } else if (url.pathname === '/api/note') store.annotate(body.id, body.note, body.bookmarked);
         else if (url.pathname === '/api/config') {
+          if (accountMode && Object.values(body.opponents || {}).some(p => p?.api_key_env)) throw Error('个人账号请直接填写自己的 API Key，不支持读取服务器环境变量');
           const previous = loadConfig(configFile);
           if (body.database !== previous.database) throw Error('修改数据库路径请编辑配置文件并重启服务');
           for (const [id, p] of Object.entries(body.opponents || {})) {
@@ -151,5 +144,71 @@ export function createServer(store, configFile, { publicOrigin = process.env.RIV
       if (!res.headersSent) send(e.code ? 500 : 400, { error: e.code ? '本地文件或数据库操作失败，请检查权限' : e.message });
     }
   });
+  return server;
+}
+
+export function createServer(store, configFile, { publicOrigin = process.env.RIVERHUSH_PUBLIC_ORIGIN || '' } = {}) {
+  if (publicOrigin) {
+    const url = new URL(publicOrigin);
+    if (!['http:', 'https:'].includes(url.protocol) || url.origin !== publicOrigin) throw Error('RIVERHUSH_PUBLIC_ORIGIN 须为完整来源地址，末尾无斜杠');
+  }
+  const home = path.dirname(configFile), accounts = new Accounts(home), workspaces = new Map();
+  const secure = publicOrigin.startsWith('https:') ? '; Secure' : '';
+  const cookie = (value, age) => `riverhush_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure}`;
+  const server = http.createServer(async (req, res) => {
+    const send = (status, body, type = 'application/json; charset=utf-8') => {
+      res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" });
+      res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
+    };
+    try {
+      const localHosts = [`localhost:${server.address().port}`, `127.0.0.1:${server.address().port}`];
+      if (![...localHosts, ...(publicOrigin ? [new URL(publicOrigin).host] : [])].includes(req.headers.host)) { send(403, { error: '访问地址未授权' }); return; }
+      const url = new URL(req.url, 'http://' + req.headers.host), route = url.pathname;
+      const expectedOrigin = publicOrigin && req.headers.host === new URL(publicOrigin).host ? publicOrigin : `http://${req.headers.host}`;
+      const session = accounts.session(req.headers.cookie);
+      if (route.startsWith('/api/auth/') && req.method === 'POST') {
+        if (req.headers['x-riverhush-auth'] !== '1' || (req.headers.origin && req.headers.origin !== expectedOrigin)) { send(403, { error: '请求来源无效，请刷新页面' }); return; }
+        if (route === '/api/auth/logout') {
+          accounts.logout(session); res.setHeader('Set-Cookie', cookie('', 0)); send(200, { ok: true }); return;
+        }
+        if (!['/api/auth/register', '/api/auth/login'].includes(route)) { send(404, { error: '接口不存在' }); return; }
+        const chunks = []; let length = 0;
+        for await (const chunk of req) {
+          length += chunk.length;
+          if (length > 4096) { send(413, { error: '请求过大' }); return; }
+          chunks.push(chunk);
+        }
+        let body;
+        try { body = JSON.parse(Buffer.concat(chunks).toString()); } catch { throw Error('请求不是有效 JSON'); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw Error('请求格式无效');
+        const result = await accounts.authenticate(body, route.endsWith('/register'), req.socket.remoteAddress);
+        accounts.logout(session);
+        res.setHeader('Set-Cookie', cookie(result.token, SESSION_SECONDS)); send(200, { user: result.user }); return;
+      }
+      if (req.method === 'GET' && route === '/api/identity') { send(200, { app: 'riverhush', configFile }); return; }
+      if (req.method === 'GET' && ['/auth', '/auth.js', '/style.css', '/'].includes(route) && (!session || route !== '/')) {
+        const files = { '/': ['auth.html', 'text/html'], '/auth': ['auth.html', 'text/html'], '/auth.js': ['auth.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+        const [file, type] = files[route]; send(200, fs.readFileSync(path.join(ROOT, 'web', file)), type + '; charset=utf-8'); return;
+      }
+      if (!session) { send(401, { error: '请先登录' }); return; }
+      if (!workspaces.has(session.id)) {
+        const file = path.join(home, 'users', session.id, 'config.json');
+        if (!fs.existsSync(file)) {
+          const config = structuredClone(DEFAULT_CONFIG);
+          delete config.opponents.local;
+          for (const p of Object.values(config.opponents)) if (p.provider !== 'baseline') { p.api_key_env = ''; p.api_key = ''; }
+          saveConfig(file, config);
+        }
+        const userStore = new Store(dbPath(loadConfig(file), file));
+        workspaces.set(session.id, { store: userStore, server: createGameServer(userStore, file, { publicOrigin, accountMode: true }) });
+      }
+      req.account = session;
+      workspaces.get(session.id).server.emit('request', req, res);
+    } catch (e) {
+      if (!res.headersSent) send(e.status || (e.code ? 500 : 400), { error: e.code ? '账号或数据操作失败，请检查服务器日志和权限' : e.message });
+    }
+  });
+  server.once('close', () => { for (const workspace of workspaces.values()) workspace.store.close(); accounts.close(); });
   return server;
 }

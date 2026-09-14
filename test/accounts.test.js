@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
+import { execFileSync } from 'node:child_process';
+import { ROOT, Store, loadConfig, dbPath } from '../src/storage.js';
+import { createServer } from '../src/web.js';
+import { chatRequest, publicAddress } from '../src/agents.js';
+
+const request = (base, route, { cookie, body, headers = {} } = {}) => new Promise((resolve, reject) => {
+  const req = http.request(base + route, { method: body === undefined ? 'GET' : 'POST', headers: { Host: '49.235.23.27:7006', ...(cookie ? { Cookie: cookie } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json', 'X-Riverhush-Auth': '1', Origin: 'http://49.235.23.27:7006' }), ...headers } }, res => {
+    let text = ''; res.setEncoding('utf8'); res.on('data', c => text += c);
+    res.on('end', () => resolve({ status: res.statusCode, text, cookie: res.headers['set-cookie']?.[0], data: () => JSON.parse(text) }));
+  }); req.on('error', reject); req.end(body === undefined ? undefined : JSON.stringify(body));
+});
+test('accounts isolate records/config, reject unauthenticated access, persist sessions and revoke logout', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'riverhush-accounts-')), file = path.join(home, 'config.json');
+  const config = loadConfig(file); config.opponents.llm.api_key = 'legacy-secret';
+  fs.writeFileSync(file, JSON.stringify(config));
+  const store = new Store(dbPath(config, file));
+  let server, base;
+  const start = async (publicOrigin = 'http://49.235.23.27:7006') => { server = createServer(store, file, { publicOrigin }); server.listen(0, '127.0.0.1'); await once(server, 'listening'); base = `http://127.0.0.1:${server.address().port}`; };
+  const stop = async () => { server.closeAllConnections(); server.close(); await once(server, 'close'); };
+  await start();
+  try {
+    assert.match((await request(base, '/')).text, /auth-form/);
+    for (const route of ['/api/bootstrap','/api/play','/api/hands','/api/config','/api/export','/app.js']) assert.equal((await request(base, route)).status, 401);
+    assert.equal((await request(base, '/', { headers: { Host: 'evil.example' } })).status, 403);
+    const body = { username: 'alice', password: 'correct horse battery staple' };
+    assert.equal((await request(base, '/api/auth/register', { body, headers: { Origin: 'https://evil.example' } })).status, 403);
+    assert.equal((await request(base, '/api/auth/register', { body, headers: { 'X-Riverhush-Auth': '' } })).status, 403);
+    assert.equal((await request(base, '/api/auth/register', { body: { ...body, password: 'short' } })).status, 400);
+    const alice = await request(base, '/api/auth/register', { body }); assert.equal(alice.status, 200);
+    const a = alice.cookie.split(';')[0]; assert.match(alice.cookie, /HttpOnly; SameSite=Strict/);
+    assert.equal((await request(base, '/api/auth/register', { body })).status, 409);
+    assert.equal((await request(base, '/api/auth/login', { body: { ...body, password: 'wrong password long' } })).status, 401);
+    const bob = await request(base, '/api/auth/register', { body: { username: 'bob', password: body.password } }); assert.equal(bob.status, 200);
+    const b = bob.cookie.split(';')[0];
+    const bootstrap = (await request(base, '/api/bootstrap', { cookie: a })).data();
+    assert.equal(bootstrap.user.username, 'alice'); assert.ok(!JSON.stringify(bootstrap).includes('legacy-secret'));
+    const post = (route, value, cookie = a, token = bootstrap.token) => request(base, route, { cookie, body: value, headers: { 'X-Poker-Token': token } });
+    const game = await post('/api/play/start', { previous_id: null, opponent: 'practice' }); assert.equal(game.status, 200, game.text);
+    const id = game.data().record.hand.id;
+    assert.equal((await request(base, '/api/hands', { cookie: b })).data().length, 0);
+    assert.equal((await request(base, '/api/hand?id=' + id, { cookie: b })).status, 400);
+    assert.equal((await request(base, '/api/export', { cookie: b })).data().length, 0);
+    assert.equal((await post('/api/note', { id, note: 'stolen', bookmarked: true }, b)).status, 403);
+    const bobToken = (await request(base, '/api/bootstrap', { cookie: b })).data().token;
+    assert.equal((await post('/api/note', { id, note: 'stolen', bookmarked: true }, b, bobToken)).status, 400);
+    const exported = path.join(home, 'alice-export.json');
+    execFileSync(process.execPath, [path.join(ROOT, 'bin/riverhush.js'), 'export', exported, '--home', home, '--user', 'alice']);
+    assert.equal(JSON.parse(fs.readFileSync(exported))[0].hand.id, id);
+    const own = structuredClone(bootstrap.config); own.opponents.llm.api_key = 'alice-api-key';
+    assert.equal((await post('/api/config', own)).status, 200);
+    assert.ok(!(await request(base, '/api/bootstrap', { cookie: b })).text.includes('alice-api-key'));
+    own.opponents.llm.api_key_env = 'SERVER_SECRET'; assert.equal((await post('/api/config', own)).status, 400);
+    own.database = '../another-user.sqlite3'; assert.equal((await post('/api/config', own)).status, 400);
+    const database = new DatabaseSync(path.join(home, 'accounts.sqlite3'));
+    const rows = database.prepare('SELECT * FROM users').all(); assert.equal(rows.length, 2);
+    assert.notEqual(rows[0].password_hash, rows[1].password_hash); assert.ok(!JSON.stringify(rows).includes(body.password)); database.close();
+    await stop(); await start();
+    assert.equal((await request(base, '/api/hands', { cookie: a })).data().length, 1);
+    assert.equal((await request(base, '/api/auth/logout', { cookie: a, body: {} })).status, 200);
+    assert.equal((await request(base, '/api/bootstrap', { cookie: a })).status, 401);
+    const login = await request(base, '/api/auth/login', { body }); assert.equal(login.status, 200);
+    assert.notEqual(login.cookie.split(';')[0], a);
+    const db = new DatabaseSync(path.join(home, 'accounts.sqlite3')); db.prepare('UPDATE sessions SET expires=0').run(); db.close();
+    assert.equal((await request(base, '/api/bootstrap', { cookie: login.cookie.split(';')[0] })).status, 401);
+    for (let i = 0; i < 10; i++) await request(base, '/api/auth/login', { body: { ...body, password: 'wrong password long' } });
+    assert.equal((await request(base, '/api/auth/login', { body })).status, 429);
+    await stop(); await start('https://49.235.23.27:7006');
+    const secureLogin = await request(base, '/api/auth/login', { body, headers: { Origin: 'https://49.235.23.27:7006' } });
+    assert.equal(secureLogin.status, 200); assert.match(secureLogin.cookie, /; Secure/);
+    assert.equal(store.all().length, 0);
+  } finally { await stop(); store.close(); fs.rmSync(home, { recursive: true }); }
+});
+test('account model connections cannot read private or loopback networks', async () => {
+  for (const address of ['127.0.0.1','10.1.2.3','169.254.169.254','172.16.0.1','192.168.1.1','::1','::ffff:127.0.0.1','fc00::1','2002:7f00:1::']) assert.equal(publicAddress(address), false, address);
+  assert.equal(publicAddress('8.8.8.8'), true);
+  await assert.rejects(chatRequest('https://127.0.0.1/chat/completions', {}, '', 1, true));
+  await assert.rejects(chatRequest('http://example.com/chat/completions', {}, '', 1, true));
+  await assert.rejects(chatRequest('https://localhost/chat/completions', {}, '', 1, true));
+});

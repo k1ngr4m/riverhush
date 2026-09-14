@@ -349,3 +349,19 @@ dialog code { display: block; background: #101a13; border: 1px solid var(--line)
 
 .play-setup > input { width: 100%; margin-bottom: 14px; padding: 11px; font-size: 13px }
 #play-save { width: 100%; margin-bottom: 15px }
+
+.auth-page { display: grid; min-height: 100vh; place-items: center; padding: 32px 20px; }
+.auth-panel { min-height: auto; width: min(100%, 440px); margin: 0; padding: 32px; border: 1px solid #34413b; border-radius: 12px; background: #151d19; }
+.auth-panel .brand { margin-bottom: 40px; }
+.auth-panel h1 { margin: 14px 0; font-size: 30px; }
+.auth-panel p { line-height: 1.7; }
+.auth-panel form { display: grid; gap: 10px; margin: 28px 0 20px; }
+.auth-panel input { width: 100%; min-height: 44px; }
+.auth-panel label { margin-top: 8px; display: block; }
+.auth-panel small { color: #acb9b0; }
+.auth-panel .primary { margin-top: 14px; min-height: 44px; }
+#auth-error { color: #f4a49b; }
+@media (max-width: 480px) { .auth-panel { padding: 24px; } }
+#account-name { display: inline-block; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auth-panel .brand > span:last-child { display: block; }
+.auth-panel input { padding: 10px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--ink); }
