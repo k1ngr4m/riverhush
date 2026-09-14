@@ -18,7 +18,7 @@ npm install -g @k1ngr4m/riverhush
 
 ```sh
 npm pack
-npm install -g ./k1ngr4m-riverhush-1.0.1.tgz
+npm install -g ./k1ngr4m-riverhush-1.0.3.tgz
 ```
 
 安装后可在**任意目录**运行：
