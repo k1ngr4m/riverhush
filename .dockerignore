@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!package.json
+!config.example.json
+!bin/
+!bin/**
+!src/
+!src/**
+!web/
+!web/**

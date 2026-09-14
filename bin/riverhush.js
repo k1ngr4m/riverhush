@@ -150,7 +150,9 @@ async function web(options, store, configFile) {
     if (Number.isInteger(state.port) && state.port > 0 && state.port <= 65535) {
       const url = `http://127.0.0.1:${state.port}`;
       try {
-        const response = await fetch(url + '/api/identity', { signal: AbortSignal.timeout(1000) });
+        const password = process.env.RIVERHUSH_WEB_PASSWORD;
+        const response = await fetch(url + '/api/identity', { signal: AbortSignal.timeout(1000),
+          headers: password ? { Authorization: 'Basic ' + Buffer.from('riverhush:' + password).toString('base64') } : {} });
         const identity = await response.json();
         if (identity.app === 'riverhush' && identity.configFile === configFile) {
           console.log('对局与复盘工作台已运行：' + url); if (!options['no-open']) openBrowser(url); return;
@@ -162,11 +164,11 @@ async function web(options, store, configFile) {
   const { createServer } = await import('../src/web.js');
   const server = createServer(store, configFile);
   try {
-    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(options.port, '127.0.0.1', resolve); });
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(options.port, process.env.RIVERHUSH_HOST || '127.0.0.1', resolve); });
   } catch (e) { release(); throw Error(e.code === 'EADDRINUSE' ? `端口 ${options.port} 已被占用，请使用 riverhush web --port 8090` : '无法启动本地服务'); }
   const port = server.address().port, url = `http://127.0.0.1:${port}`;
   fs.writeFileSync(stateFile, JSON.stringify({ port }), { mode: 0o600 });
-  console.log(`对局与复盘工作台：${url}\n数据：${store.path}\n终端对战：riverhush\nCtrl+C 停止网页服务`);
+  console.log(`对局与复盘工作台：${process.env.RIVERHUSH_PUBLIC_ORIGIN || url}\n数据：${store.path}\n终端对战：riverhush\nCtrl+C 停止网页服务`);
   if (!options['no-open']) openBrowser(url);
   await new Promise(resolve => server.once('close', resolve));
   release();

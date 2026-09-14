@@ -1,0 +1,17 @@
+services:
+  riverhush:
+    build: .
+    image: riverhush:local
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${RIVERHUSH_BIND:-127.0.0.1}:7006:7006"
+    command: ["web", "--no-open", "--port", "7006"]
+    environment:
+      RIVERHUSH_PUBLIC_ORIGIN: ${RIVERHUSH_PUBLIC_ORIGIN:-}
+      RIVERHUSH_WEB_PASSWORD: ${RIVERHUSH_WEB_PASSWORD:-}
+    volumes:
+      - riverhush-data:/data
+
+volumes:
+  riverhush-data:

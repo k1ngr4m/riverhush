@@ -268,6 +268,42 @@ test('web serves replay, rejects foreign writes and saves notes/configuration', 
   } finally { server.closeAllConnections(); server.close(); await once(server, 'close'); store.close(); fs.rmSync(folder, { recursive: true }); }
 });
 
+test('public web requires authentication on pages and APIs and preserves origin checks', async () => {
+  const folder = temp(), file = path.join(folder, 'config.json'), config = loadConfig(file), store = new Store(dbPath(config, file));
+  const publicOrigin = 'http://49.235.23.27:8080', password = 'test-password-long-enough';
+  // Node fetch replaces Host; use HTTP directly to exercise the public virtual host.
+  const fetch = (url, options = {}) => new Promise((resolve, reject) => {
+    const req = http.request(url, { method: options.method || 'GET', headers: options.headers }, res => {
+      let body = ''; res.setEncoding('utf8'); res.on('data', chunk => body += chunk);
+      res.on('end', () => resolve({ status: res.statusCode, headers: { get: key => res.headers[key] }, json: async () => JSON.parse(body) }));
+      res.on('error', reject);
+    });
+    req.on('error', reject); req.end(options.body);
+  });
+  assert.throws(() => createServer(store, file, { publicOrigin, password: '' }), /16/);
+  assert.throws(() => createServer(store, file, { publicOrigin: publicOrigin + '/path', password }), /来源/);
+  const server = createServer(store, file, { publicOrigin, password });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Host: '49.235.23.27:8080', Authorization: 'Basic ' + Buffer.from('riverhush:' + password).toString('base64') };
+  try {
+    for (const endpoint of ['/', '/app.js', '/api/bootstrap', '/api/identity', '/api/export']) {
+      const response = await fetch(base + endpoint, { headers: { Host: headers.Host } });
+      assert.equal(response.status, 401); assert.match(response.headers.get('www-authenticate'), /Basic/);
+    }
+    assert.equal((await fetch(base, { headers: { ...headers, Authorization: 'Basic wrong' } })).status, 401);
+    assert.equal((await fetch(base, { headers: { ...headers, Host: 'evil.example' } })).status, 403);
+    assert.equal((await fetch(base, { headers })).status, 200);
+    const bootstrap = await (await fetch(base + '/api/bootstrap', { headers })).json();
+    assert.ok(!JSON.stringify(bootstrap).includes(password));
+    const post = { method: 'POST', headers: { ...headers, Origin: publicOrigin, 'X-Poker-Token': bootstrap.token }, body: JSON.stringify(bootstrap.config) };
+    assert.equal((await fetch(base + '/api/config', post)).status, 200);
+    assert.equal((await fetch(base + '/api/config', { ...post, headers: { ...post.headers, Origin: 'http://evil.example' } })).status, 403);
+    assert.equal((await fetch(base + '/api/config', { ...post, headers: { ...post.headers, Authorization: '' } })).status, 401);
+    assert.equal((await fetch(base + '/api/config', { ...post, headers: { ...post.headers, 'X-Poker-Token': '' } })).status, 403);
+  } finally { server.closeAllConnections(); server.close(); await once(server, 'close'); store.close(); fs.rmSync(folder, { recursive: true }); }
+});
+
 test('single-writer lock is released and stale PIDs recover', () => {
   const folder = temp(), file = path.join(folder, 'lock');
   try {
@@ -277,9 +313,9 @@ test('single-writer lock is released and stale PIDs recover', () => {
   } finally { fs.rmSync(folder, { recursive: true }); }
 });
 
-test('riverhush web launches from any directory and repeated launch reuses the server', async () => {
+for (const host of ['', '0.0.0.0']) test(`riverhush web launches and reuses the server (host=${host || 'default'})`, async () => {
   const folder = temp();
-  const child = spawn(process.execPath, [path.join(ROOT, 'bin/riverhush.js'), 'web', '--home', folder, '--port', '0', '--no-open'], { cwd: os.tmpdir() });
+  const child = spawn(process.execPath, [path.join(ROOT, 'bin/riverhush.js'), 'web', '--home', folder, '--port', '0', '--no-open'], { cwd: os.tmpdir(), env: { ...process.env, RIVERHUSH_HOST: host } });
   let output = '', errors = '';
   child.stderr.on('data', c => errors += c);
   try {
@@ -289,6 +325,17 @@ test('riverhush web launches from any directory and repeated launch reuses the s
       child.once('exit', code => { clearTimeout(timer); reject(Error('web exited early: ' + code + errors)); });
     });
     assert.equal((await fetch(url + '/')).status, 200);
+    if (host) {
+      const address = Object.values(os.networkInterfaces()).flat().find(a => a.family === 'IPv4' && !a.internal)?.address || '127.0.0.1';
+      const forwarded = url.replace('127.0.0.1', address);
+      const status = hostHeader => new Promise((resolve, reject) => {
+        http.get(forwarded + '/', { headers: { Host: hostHeader }, signal: AbortSignal.timeout(3000) }, res => {
+          res.resume(); resolve(res.statusCode);
+        }).on('error', reject);
+      });
+      assert.equal(await status(new URL(url).host), 200);
+      assert.equal(await status('untrusted.example'), 403);
+    }
     const second = await cli(['web', '--home', folder, '--no-open'], '', os.tmpdir());
     assert.equal(second.code, 0, second.stderr); assert.match(second.stdout, /已运行/); assert.ok(second.stdout.includes(url));
   } finally { child.kill('SIGTERM'); await once(child, 'close'); fs.rmSync(folder, { recursive: true }); }

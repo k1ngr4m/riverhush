@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { openingMix, review, choose } from './agents.js';
 import { RANKS, Hand, publicRecord, recordFor } from './engine.js';
 import { ROOT, loadConfig, saveConfig, profileFor, acquireLock } from './storage.js';
@@ -23,7 +23,14 @@ export function summaries(store) {
       vpip: pre.some(a => a.amount > 0), pfr: pre.some(a => a.action === 'raise'), fallbacks: h.actions.filter(a => a.source === 'fallback').length };
   });
 }
-export function createServer(store, configFile) {
+export function createServer(store, configFile, { publicOrigin = process.env.RIVERHUSH_PUBLIC_ORIGIN || '', password = process.env.RIVERHUSH_WEB_PASSWORD || '' } = {}) {
+  if (publicOrigin) {
+    const url = new URL(publicOrigin);
+    if (!['http:', 'https:'].includes(url.protocol) || url.origin !== publicOrigin) throw Error('RIVERHUSH_PUBLIC_ORIGIN 须为完整来源地址，例如 http://49.235.23.27:8080（末尾无斜杠）');
+    if (password.length < 16) throw Error('公网 Web 必须设置至少 16 字符的 RIVERHUSH_WEB_PASSWORD');
+  }
+  const digest = value => createHash('sha256').update(value).digest();
+  const credentials = password ? digest('Basic ' + Buffer.from('riverhush:' + password).toString('base64')) : null;
   const token = randomBytes(32).toString('hex');
   let playing = false;
   const latest = () => {
@@ -84,7 +91,11 @@ export function createServer(store, configFile) {
         ...(attachment ? { 'Content-Disposition': 'attachment; filename="riverhush-hands.json"' } : {}) });
       res.end(data);
     };
-    if (![ `localhost:${server.address().port}`, `127.0.0.1:${server.address().port}` ].includes(req.headers.host)) { send(403, { error: '仅允许本机访问' }); return; }
+    if (![ `localhost:${server.address().port}`, `127.0.0.1:${server.address().port}`, ...(publicOrigin ? [new URL(publicOrigin).host] : []) ].includes(req.headers.host)) { send(403, { error: '访问地址未授权' }); return; }
+    if (credentials && !timingSafeEqual(credentials, digest(req.headers.authorization || ''))) {
+      res.setHeader('WWW-Authenticate', 'Basic realm="Riverhush", charset="UTF-8"');
+      send(401, { error: '请使用 riverhush 和网页访问密码登录' }); return;
+    }
     try {
       const url = new URL(req.url, 'http://' + req.headers.host), query = url.searchParams;
       if (req.method === 'GET') {
@@ -104,7 +115,8 @@ export function createServer(store, configFile) {
             ...openingMix([a + 's', b + (i >= j ? 'h' : 's')]) }))));
         } else send(404, { error: '页面不存在' });
       } else if (req.method === 'POST') {
-        if (req.headers['x-poker-token'] !== token || (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)) { send(403, { error: '请求校验失败，请刷新页面' }); return; }
+        const expectedOrigin = publicOrigin && req.headers.host === new URL(publicOrigin).host ? publicOrigin : `http://${req.headers.host}`;
+        if (req.headers['x-poker-token'] !== token || (req.headers.origin && req.headers.origin !== expectedOrigin)) { send(403, { error: '请求校验失败，请刷新页面' }); return; }
         const chunks = []; let length = 0;
         for await (const chunk of req) {
           length += chunk.length; if (length > 100000) { send(413, { error: '请求过大' }); return; } chunks.push(chunk);

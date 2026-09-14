@@ -30,6 +30,123 @@ riverhush web     # 启动本地网页并打开浏览器
 
 也可以 `npm install -g .` 链接本地开发目录。打包安装则不依赖原项目目录，移动或删除项目后命令仍然可用。安装包只包含程序、网页和公开配置模板，不包含你的密钥、个人配置或对战记录。
 
+## Docker 安装与部署
+
+安装 Docker（含 Compose），克隆项目后启动，无需在宿主机安装 Node.js：
+
+```sh
+git clone https://github.com/k1ngr4m/riverhush.git
+cd riverhush
+docker compose up -d --build
+docker compose logs -f
+```
+
+打开 <http://127.0.0.1:7006>。镜像使用 Node.js 24，以非 root 用户运行；配置与 SQLite 记录保存在命名卷 `riverhush-data`，容器内路径为 `/data/config.json` 和 `/data/data/poker.sqlite3`。可以在网页「模型与策略」中配置模型，或通过高级完整 JSON 设置 `language` 等选项。
+
+停止和更新：
+
+```sh
+docker compose down
+git pull
+docker compose up -d --build
+```
+
+`docker compose down` 保留数据卷；`docker compose down -v` 会删除配置和所有记录。部署默认只向宿主机回环地址发布端口，参见 [Docker 端口发布文档](https://docs.docker.com/engine/network/port-publishing/)。容器通过 `RIVERHUSH_HOST=0.0.0.0` 接收端口转发，本机直接运行仍默认监听 `127.0.0.1`。应用保留本机 Host 与请求来源校验；如需换成 8090，请同时将 Compose 端口改为 `127.0.0.1:8090:8090`，并给服务添加 `command: ["web", "--no-open", "--port", "8090"]`。
+
+终端对战与网页使用同一数据卷，切换前先停止网页服务：
+
+```sh
+docker compose stop
+docker compose run --rm riverhush play
+# 继续已保存对局
+docker compose run --rm riverhush --resume
+# 恢复网页服务
+docker compose up -d
+```
+
+也可不用 Compose，在项目目录直接构建运行（此示例显式使用 7006）：
+
+```sh
+docker build -t riverhush:local .
+docker run -d --init --name riverhush \
+  -p 127.0.0.1:7006:7006 \
+  -v riverhush-data:/data riverhush:local web --no-open --port 7006
+docker stop riverhush
+docker rm riverhush
+docker run --rm -it --init -v riverhush-data:/data riverhush:local play
+```
+
+直接运行示例的卷名与 Compose 自动加项目前缀的卷名不同，请固定使用一种方式管理数据。使用环境变量提供模型密钥时，将对应变量通过 Compose 的 `environment` 或 `docker run -e POKER_API_KEY` 传入；不要将密钥写入 Dockerfile。容器中的 `localhost` 指向容器自身，并非宿主机。
+
+## Ubuntu 服务器与 SSH 对战
+
+可以把程序、模型配置和全部对战记录放在服务器，电脑只负责 SSH 终端和浏览器显示。以下以 `ubuntu@49.235.23.27` 为例，服务器需已安装 Git 和 Docker Compose，且 `ubuntu` 用户有 Docker 使用权限。
+
+在本机登录，然后在服务器部署：
+
+```sh
+ssh ubuntu@49.235.23.27
+git clone https://github.com/k1ngr4m/riverhush.git
+cd riverhush
+docker compose up -d --build
+```
+
+已有项目目录时进入原目录更新即可。Web 在服务器后台运行，SSH 断开后仍可使用；Docker 启动后自动恢复未被手动停止的服务。配置和 SQLite 都保存在服务器的 Compose 数据卷内，更新容器不会清空数据。
+
+### 在本机浏览器使用服务器 Web
+
+在本机另开一个终端，建立 SSH 端口转发并保持连接：
+
+```sh
+ssh -N -L 127.0.0.1:7006:127.0.0.1:7006 -o ExitOnForwardFailure=yes ubuntu@49.235.23.27
+```
+
+打开 <http://127.0.0.1:7006>，看到的就是服务器上的 Web；模型请求、配置保存、对战和复盘都在服务器执行。访问权限复用 SSH 登录，不需要向公网开放 7006。当前应用校验 Host，因此转发时本地与服务器端口保持一致；若 7006 已占用，按上面的 Docker 部署说明把服务器与本地转发都改为 8090。
+
+### 通过 SSH 终端对战
+
+在服务器项目目录执行，CLI 与 Web 使用同一个数据卷：
+
+```sh
+docker compose stop riverhush
+docker compose run --rm riverhush play
+# 输入 q 保存退出；下次继续：
+docker compose run --rm riverhush --resume
+# 退出终端对战后重新启动 Web：
+docker compose up -d
+```
+
+也可从本机直接打开服务器对战终端：
+
+```sh
+ssh -t ubuntu@49.235.23.27 'cd ~/riverhush && docker compose stop riverhush && docker compose run --rm riverhush play; cd ~/riverhush && docker compose up -d'
+```
+
+每个动作都会保存；意外断线后重新连接并执行 `--resume`。Docker 的 CLI 容器和 Web 容器切换使用，避免跨容器的进程锁冲突；同一套数据供一位真人与 AI 对战，不是多个真人联机牌桌。
+
+### 直接通过服务器 IP 和端口访问
+
+在服务器的项目目录创建 `.env`（已被 Git 忽略），填入以下内容，把密码替换为自己生成的至少 16 字符长密码：
+
+```dotenv
+RIVERHUSH_BIND=0.0.0.0
+RIVERHUSH_PUBLIC_ORIGIN=http://49.235.23.27:7006
+RIVERHUSH_WEB_PASSWORD=替换为你自己的至少16字符随机密码
+```
+
+然后执行：
+
+```sh
+chmod 600 .env
+docker compose up -d --build
+```
+
+在云服务器安全组允许 TCP 7006 入站；若启用了 UFW，也需允许该端口。打开 <http://49.235.23.27:7006>，浏览器会弹出登录框：用户名固定为 `riverhush`，密码是 `.env` 中设置的值。页面和全部 API 都需要认证；未设置足够长的密码时，公网模式拒绝启动。这个密码与模型 API Key 独立，所有登录者共用同一份牌桌和数据。
+
+HTTP 不加密登录密码和对战内容。长期公网使用应在 HTTPS 反向代理后访问，设置 `RIVERHUSH_PUBLIC_ORIGIN=https://你的域名`，让代理保留原始 Host，并将 `RIVERHUSH_BIND` 改回 `127.0.0.1`；也可使用上面的 SSH 隧道加密访问。
+
+不用 Docker 时，在服务器安装 Node.js 24.9+ 后也可执行 `RIVERHUSH_HOST=0.0.0.0 RIVERHUSH_PUBLIC_ORIGIN=http://49.235.23.27:7006 RIVERHUSH_WEB_PASSWORD='你的长密码' riverhush web --no-open --port 7006`。原生 CLI 与 Web 默认共用服务器用户的 `~/.riverhush`；不要与 Docker 数据卷混用。
+
 ## 数据与原版本迁移
 
 配置固定保存在 `~/.riverhush/config.json`，牌库默认 `~/.riverhush/data/poker.sqlite3`。工作目录、升级或重新安装不会改变数据位置。
