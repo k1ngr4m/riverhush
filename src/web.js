@@ -3,7 +3,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { openingMix, review, choose } from './agents.js';
-import { RANKS, Hand, publicRecord, recordFor } from './engine.js';
+import { RANKS, Hand, publicRecord, recordFor, nextRecord } from './engine.js';
 import { ROOT, loadConfig, saveConfig, profileFor, acquireLock } from './storage.js';
 
 import { strategyPresets, seatProfile } from './strategies.js';
@@ -48,17 +48,23 @@ export function createServer(store, configFile, { publicOrigin = process.env.RIV
       if (command === 'start') {
         if (record && !record.hand.done) throw Error('已有未完成对局，请继续当前手牌');
         if (body.previous_id !== (record?.hand.id || null)) throw Error('牌局已更新，请刷新后再开始');
-        profile = profileFor(config, body.opponent, configFile);
-        const players = body.players === undefined ? config.players : body.players;
-        if (!Number.isInteger(players) || players < 2 || players > 9) throw Error('人数须为 2–9 的整数');
-        const smallBlind = body.small_blind === undefined ? config.small_blind : body.small_blind;
-        const bigBlind = body.big_blind === undefined ? config.big_blind : body.big_blind;
-        const stack = body.starting_stack === undefined ? config.stack_bb * config.big_blind : body.starting_stack;
-        for (const [value, max] of [[smallBlind, 10000], [bigBlind, 20000], [stack, 20000000]]) {
-          if (!Number.isSafeInteger(value) || value < 1 || value > max) throw Error(`筹码须为 1–${max} 的整数`);
+        if (body.new_session !== undefined && typeof body.new_session !== 'boolean') throw Error('new_session 须为布尔值');
+        if (record && !body.new_session) {
+          record = nextRecord(record);
+          hand = Hand.restore(record.hand);
+        } else {
+          profile = profileFor(config, body.opponent, configFile);
+          const players = body.players === undefined ? config.players : body.players;
+          if (!Number.isInteger(players) || players < 2 || players > 9) throw Error('人数须为 2–9 的整数');
+          const smallBlind = body.small_blind === undefined ? config.small_blind : body.small_blind;
+          const bigBlind = body.big_blind === undefined ? config.big_blind : body.big_blind;
+          const stack = body.starting_stack === undefined ? config.stack_bb * config.big_blind : body.starting_stack;
+          for (const [value, max] of [[smallBlind, 10000], [bigBlind, 20000], [stack, 20000000]]) {
+            if (!Number.isSafeInteger(value) || value < 1 || value > max) throw Error(`筹码须为 1–${max} 的整数`);
+          }
+          hand = new Hand({ players, stack, smallBlind, bigBlind, button: record ? (record.hand.button + 1) % players : 0 });
+          record = recordFor(hand, profile, body.opponent, randomUUID(), false, body.player_types === undefined ? config.player_types : body.player_types, undefined, config.opponents);
         }
-        hand = new Hand({ players, stack, smallBlind, bigBlind, button: record ? (record.hand.button + 1) % players : 0 });
-        record = recordFor(hand, profile, body.opponent, randomUUID(), false, body.player_types === undefined ? config.player_types : body.player_types, undefined, config.opponents);
       } else {
         if (!record || record.hand.done || body.id !== record.hand.id || body.version !== record.hand.actions.length) throw Error('牌局已更新，请刷新后再操作');
         if (command === 'save') {

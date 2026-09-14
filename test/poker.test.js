@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { Hand, DECK, rankHand, compare, publicRecord, recordFor } from '../src/engine.js';
+import { Hand, DECK, rankHand, compare, publicRecord, recordFor, nextRecord } from '../src/engine.js';
 import { choose, baseline, equity, openingMix, review } from '../src/agents.js';
 import { ROOT, Store, DEFAULT_CONFIG, loadConfig, saveConfig, dbPath, migrate, acquireLock } from '../src/storage.js';
 import { strategyPresets, seatStrategies, seatProfile, validatePlayerTypes } from '../src/strategies.js';
@@ -530,7 +530,7 @@ test('multiplayer web and CLI persist table size, continue after hero folds and 
     const before=review(recorded,0), changed=structuredClone(recorded); changed.folded.fill(true);
     assert.deepEqual(review(changed,0),before);
     config.opponents.practice=DEFAULT_CONFIG.opponents.practice;config.player_types=['human',...Array(8).fill('practice')];saveConfig(file,config);
-    const run=await cli(['--home',home,'--players','9','--opponent','practice','--hands','1'],'q\n',os.tmpdir());assert.equal(run.code,0);assert.match(run.stdout,/9 人无限注/);
+    const run=await cli(['--home',home,'--new-session','--players','9','--opponent','practice','--hands','1'],'q\n',os.tmpdir());assert.equal(run.code,0);assert.match(run.stdout,/9 人无限注/);
     const pending=store.all().find(r=>!r.hand.done);assert.equal(pending.hand.stacks.length,9);
     const resumed=await cli(['--home',home,'--resume','--hands','1'],'q\n',os.tmpdir());assert.equal(resumed.code,0);assert.match(resumed.stdout,/9 人无限注/);assert.deepEqual(store.get(pending.hand.id).seats,pending.seats);
   } finally { await new Promise(resolve=>server.close(resolve));await new Promise(resolve=>model.close(resolve));store.close();fs.rmSync(home,{recursive:true,force:true}); }
@@ -607,5 +607,67 @@ test('custom blinds and starting funds persist with paused hands across database
     state=await post('resume',{id,version});assert.equal(state.status,200);assert.equal(state.record.paused,false);
     assert.deepEqual(store.get(id).hand,before);assert.equal(state.record.note,'暂存测试');assert.equal(state.record.bookmarked,true);
     state=await post('action',{id,version,action:'fold'});assert.equal(state.record.hand.done,true);
+    const completed=store.get(id);
+    await close();store=new Store(dbPath(config,file));await open();
+    state=await post('start',{...setup,previous_id:id});assert.equal(state.status,200);
+    assert.deepEqual(state.record.hand.starting,completed.hand.stacks);
+    assert.equal(state.record.session,completed.session);
+    assert.deepEqual(state.record.seats,completed.seats);
+    assert.equal(state.record.hand.button,1);
+
   } finally {await close();fs.rmSync(folder,{recursive:true});}
+});
+
+
+test('CLI shows every seat position for 2–9 players and rotated buttons in both languages', async () => {
+  const positions = [
+    ['BTN / SB', 'BB'], ['BTN', 'SB', 'BB'], ['BTN', 'SB', 'BB', 'CO'],
+    ['BTN', 'SB', 'BB', 'HJ', 'CO'], ['BTN', 'SB', 'BB', 'LJ', 'HJ', 'CO'],
+    ['BTN', 'SB', 'BB', 'UTG', 'LJ', 'HJ', 'CO'],
+    ['BTN', 'SB', 'BB', 'UTG', 'UTG+1', 'LJ', 'HJ', 'CO'],
+    ['BTN', 'SB', 'BB', 'UTG', 'UTG+1', 'UTG+2', 'LJ', 'HJ', 'CO'],
+  ];
+  const home = temp(), file = path.join(home, 'config.json'), config = loadConfig(file);
+  const store = new Store(dbPath(config, file));
+  try {
+    for (const labels of positions) for (const language of ['zh', 'en']) {
+      config.language = language; saveConfig(file, config);
+      const button = language === 'zh' ? 0 : labels.length - 1;
+      const hand = new Hand({ players: labels.length, button });
+      store.save(makeRecord(hand));
+      const run = await cli(['--home', home, '--resume'], 'q\n');
+      assert.equal(run.code, 0, run.stderr);
+      const rows = run.stdout.split('\n').filter(line => /^(你|You|AI \d+) · .* \| (筹码|Stack) /.test(line));
+      assert.ok(rows.length >= labels.length);
+      rows.slice(0, labels.length).forEach((row, p) => {
+        assert.ok(row.includes(' · ' + labels[(p - button + labels.length) % labels.length] + ' | '), row);
+      });
+      store.discard(hand.id);
+    }
+  } finally { store.close(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+
+test('continuous table keeps settled chips, handles short blinds and stops at bust', async () => {
+  const h=new Hand({stack:2500,smallBlind:10,bigBlind:20});h.act({action:'fold'});
+  const original=makeRecord(h), next=nextRecord(original);
+  assert.deepEqual(next.hand.starting,[2490,2510]);assert.equal(next.session,original.session);
+  assert.deepEqual(original.hand,h.dump());assert.throws(()=>nextRecord(next),/完成/);
+  for(const stack of [[100,5],[5,100],[1,1]]) {
+    const short=new Hand({stack,smallBlind:10,bigBlind:20});
+    assert.equal(short.done,true);assert.ok(short.stacks.every(n=>n>=0));
+    assert.equal(short.stacks.reduce((a,b)=>a+b,0),stack[0]+stack[1]);
+  }
+  const bust=structuredClone(original);bust.hand.stacks=[0,5000];
+  assert.throws(()=>nextRecord(bust),/输光/);
+  const folder=temp(), file=path.join(folder,'config.json'), config=loadConfig(file), store=new Store(dbPath(config,file));
+  try {
+    store.save(original);
+    const run=await cli(['--home',folder,'--hands','1'],'q\n');assert.equal(run.code,0,run.stderr);
+    const pending=store.all().find(r=>!r.hand.done);
+    assert.deepEqual(pending.hand.starting,h.stacks);assert.equal(pending.session,original.session);
+    store.discard(pending.hand.id);
+    const fresh=await cli(['--home',folder,'--new-session','--hands','1'],'q\n');assert.equal(fresh.code,0,fresh.stderr);
+    assert.deepEqual(store.all().find(r=>!r.hand.done).hand.starting,[2500,2500]);
+  } finally {store.close();fs.rmSync(folder,{recursive:true,force:true});}
 });

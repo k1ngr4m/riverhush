@@ -55,7 +55,7 @@ export class Hand {
   constructor({ stack = 200, smallBlind = 1, bigBlind = 2, button = 0, players = 2, random = secureRandom } = {}) {
     const stacks = Array.isArray(stack) ? [...stack] : Array.from({ length: players }, () => stack);
     if (!Number.isSafeInteger(smallBlind) || !Number.isSafeInteger(bigBlind) || smallBlind <= 0 || smallBlind >= bigBlind ||
-      !Number.isInteger(players) || stacks.length < 2 || stacks.length > 9 || stacks.some(s => !Number.isSafeInteger(s) || s < bigBlind) || !Number.isInteger(button) || button < 0 || button >= stacks.length) {
+      !Number.isInteger(players) || stacks.length < 2 || stacks.length > 9 || stacks.some(s => !Number.isSafeInteger(s) || s < (Array.isArray(stack) ? 1 : bigBlind)) || !Number.isInteger(button) || button < 0 || button >= stacks.length) {
       throw Error('筹码必须为整数，起始筹码至少一个大盲，且 0 < 小盲 < 大盲');
     }
     Object.assign(this, {
@@ -66,7 +66,8 @@ export class Hand {
     });
     this.hole = stacks.map(() => [this.deck.pop(), this.deck.pop()]);
     const sb = stacks.length === 2 ? button : (button + 1) % stacks.length, bb = (sb + 1) % stacks.length;
-    this.pay(sb, smallBlind); this.pay(bb, bigBlind); this.pending = this.order(bb + 1); this.advance();
+    this.pay(sb, Math.min(smallBlind, stacks[sb])); this.pay(bb, Math.min(bigBlind, stacks[bb])); if (stacks.length === 2) this.current = Math.max(...this.bets);
+    this.pending = this.order(bb + 1); this.advance();
   }
   get actor() { return this.done ? null : this.pending[0] ?? null; }
   get pot() { return this.total.reduce((a, b) => a + b, 0); }
@@ -173,4 +174,13 @@ export function publicRecord(record) {
 export function recordFor(hand, profile, key, session, demo = false, playerTypes = ['human'], random = secureRandom, opponents = { [key]: profile }) {
   return { hand: hand.dump(), session, opponent: key, opponent_name: profile.name, provider: profile.provider,
     model: profile.model || 'baseline', strategy: profile.strategy, demo, seats: seatStrategies(opponents, key, playerTypes, hand.stacks.length, random) };
+}
+
+export function nextRecord(record) {
+  if (!record.hand.done) throw Error('请先完成当前手牌');
+  if (record.hand.stacks.some(s => s === 0)) throw Error('有玩家筹码已输光，请重新开桌');
+  const h = record.hand;
+  const hand = new Hand({ stack: h.stacks, smallBlind: h.sb, bigBlind: h.bb, button: (h.button + 1) % h.stacks.length });
+  const { session, opponent, opponent_name, provider, model, strategy, demo, seats } = record;
+  return { hand: hand.dump(), session, opponent, opponent_name, provider, model, strategy, demo, seats: structuredClone(seats) };
 }

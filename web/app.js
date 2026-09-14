@@ -62,7 +62,7 @@ function renderPlay(){
   renderPlayerTypes(count,active,waiting);
   renderOpponents(true,h,s,Boolean(h?.done));
   $('#play-strategy').textContent=active?live.strategy:config.opponents?.[$('#play-opponent').value]?.strategy||'';
-  $('#play-rules').textContent=`${count} 人无限注 · 小盲 / 大盲 ${num($('#play-small-blind').value)} / ${num($('#play-big-blind').value)} · 起始资金 ${num($('#play-starting-stack').value)} 筹码 · 每手重置 · 无抽水 · 自动存档`;
+  $('#play-rules').textContent=`${count} 人无限注 · 小盲 / 大盲 ${num($('#play-small-blind').value)} / ${num($('#play-big-blind').value)} · 起始资金 ${num($('#play-starting-stack').value)} 筹码 · 筹码连续累积（设置仅用于重新开桌） · 无抽水 · 自动存档`;
   $('#play-number').textContent=h?'HAND #'+h.id.slice(0,8).toUpperCase():'YOUR NEXT HAND';
   $('#play-match').textContent=h?h.stacks.length+' 人桌 · '+tableOpponents(live):'选好对手，开始一手牌。';
   $('#play-street').textContent=h?(h.done?'已结束':streetName[h.street]):'等待发牌';
@@ -77,9 +77,11 @@ function renderPlay(){
   $('#play-board').innerHTML=(h?.board||[]).map(c=>cardHTML(c)).join('')+'<span class="card placeholder" aria-label="尚未发出"></span>'.repeat(5-(h?.board.length||0));
   $('#play-caption').textContent=h?(h.done?'本手已保存':`你已投入 ${num(h.bets[0]/h.bb)} BB · 对手 ${num(h.bets.slice(1).reduce((a,b)=>a+b,0)/h.bb)} BB`):'准备就绪，即可发牌';
   $('#play-turn').textContent=waiting?'模型处理中…':active?(s.actor===0?'轮到你行动':'等待继续'):'READY';
-  $('#play-status').textContent=live?.paused?'对局已暂存到本机，可以关闭页面；下次点击「继续当前对局」。':waiting?'正在处理行动，模型可能需要一些时间…':active?(s.actor===0?'轮到你了。选择下面的动作。':'点击「继续当前对局」让模型行动。'):h?'本手结束，可以复盘或开始下一手。':'选择对手，点击「开始对局」。';
+  $('#play-status').textContent=live?.paused?'对局已暂存到本机，可以关闭页面；下次点击「继续当前对局」。':waiting?'正在处理行动，模型可能需要一些时间…':active?(s.actor===0?'轮到你了。选择下面的动作。':'点击「继续当前对局」让模型行动。'):h?(h.stacks.some(s=>s===0)?'有玩家筹码已输光，请重新开桌。':'本手结束，下一手继承当前筹码；重新开桌才会重置。'):'选择对手，点击「开始对局」。';
   $('#play-start').hidden=Boolean(active);$('#play-start').disabled=waiting||!liveLoaded;
-  $('#play-start').textContent=h?'开始下一手':'开始对局';
+  $('#play-start').textContent=h?'继续下一手（继承筹码）':'开始对局';
+  if(h?.done&&h.stacks.some(s=>s===0))$('#play-start').disabled=true;
+  $('#play-new-session').hidden=!h?.done;$('#play-new-session').disabled=waiting||!liveLoaded;
   $('#play-save').hidden=!active||Boolean(live?.paused);$('#play-save').disabled=waiting;
   $('#play-resume').hidden=!active||(!live?.paused&&s.actor===0);$('#play-resume').disabled=waiting;
   $('#play-sync').disabled=liveSending;
@@ -112,6 +114,7 @@ async function playRequest(command,extra={}){
   finally{liveSending=false;renderPlay();if(liveBusy)livePoll=setTimeout(()=>refreshPlay().catch(e=>$('#play-error').textContent=e.message),1500);}
 }
 $('#play-start').onclick=()=>playRequest('start');
+$('#play-new-session').onclick=()=>playRequest('start',{new_session:true});
 $('#play-save').onclick=()=>playRequest('save');
 for(const id of ['small-blind','big-blind','starting-stack'])$('#play-'+id).onchange=renderPlay;
 $('#play-resume').onclick=()=>playRequest('resume');
