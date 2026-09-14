@@ -1,14 +1,14 @@
 {
-  "name": "riverroom-poker",
+  "name": "riverhush",
   "version": "1.0.0",
-  "description": "Play heads-up poker against LLMs in your terminal, study hands in a local web app.",
+  "description": "听河 · Riverhush — 2–9 人 AI 德州扑克，支持 CLI、网页对局与本地复盘。",
   "type": "module",
-  "bin": { "riverroom": "bin/riverroom.js" },
+  "bin": { "riverhush": "bin/riverhush.js" },
   "engines": { "node": ">=24.9.0" },
   "files": ["bin/", "src/", "web/", "config.example.json", "README.md"],
   "scripts": {
-    "start": "node bin/riverroom.js",
-    "web": "node bin/riverroom.js web",
+    "start": "node bin/riverhush.js",
+    "web": "node bin/riverhush.js web",
     "test": "node --test test/*.test.js"
   },
   "license": "UNLICENSED",

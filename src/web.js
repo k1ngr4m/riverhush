@@ -16,7 +16,7 @@ export function publicConfig(config) {
 export function summaries(store) {
   return store.all().map(r => {
     const h = r.hand, pre = h.actions.filter(a => a.player === 0 && a.street === 'preflop');
-    return { id: h.id, created: h.created, hole: h.hole[0], board: h.board, button: h.button, bb: h.bb, done: h.done, result: h.result,
+    return { id: h.id, created: h.created, hole: h.hole[0], board: h.board, button: h.button, players: h.stacks.length, bb: h.bb, done: h.done, result: h.result,
       opponent: r.opponent, opponent_name: r.opponent_name, model: r.model, demo: r.demo, bookmarked: r.bookmarked,
       vpip: pre.some(a => a.amount > 0), pfr: pre.some(a => a.action === 'raise'), fallbacks: h.actions.filter(a => a.source === 'fallback').length };
   });
@@ -40,7 +40,9 @@ export function createServer(store, configFile) {
         if (record && !record.hand.done) throw Error('已有未完成对局，请继续当前手牌');
         if (body.previous_id !== (record?.hand.id || null)) throw Error('牌局已更新，请刷新后再开始');
         profile = profileFor(config, body.opponent, configFile);
-        hand = new Hand({ stack: config.stack_bb * config.big_blind, smallBlind: config.small_blind, bigBlind: config.big_blind, button: record ? 1 - record.hand.button : 0 });
+        const players = body.players === undefined ? config.players : body.players;
+        if (!Number.isInteger(players) || players < 2 || players > 9) throw Error('人数须为 2–9 的整数');
+        hand = new Hand({ players, stack: config.stack_bb * config.big_blind, smallBlind: config.small_blind, bigBlind: config.big_blind, button: record ? (record.hand.button + 1) % players : 0 });
         record = recordFor(hand, profile, body.opponent, randomUUID());
       } else {
         if (!record || record.hand.done || body.id !== record.hand.id || body.version !== record.hand.actions.length) throw Error('牌局已更新，请刷新后再操作');
@@ -55,7 +57,7 @@ export function createServer(store, configFile) {
         }
       }
       record.hand = hand.dump(); store.save(record);
-      while (!hand.done && hand.actor === 1) {
+      while (!hand.done && hand.actor !== 0) {
         hand.act(await choose(hand, profile));
         record.hand = hand.dump(); store.save(record);
       }
@@ -68,7 +70,7 @@ export function createServer(store, configFile) {
       res.writeHead(status, { 'Content-Type': mime, 'Content-Length': Buffer.byteLength(data), 'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
-        ...(attachment ? { 'Content-Disposition': 'attachment; filename="riverroom-hands.json"' } : {}) });
+        ...(attachment ? { 'Content-Disposition': 'attachment; filename="riverhush-hands.json"' } : {}) });
       res.end(data);
     };
     if (![ `localhost:${server.address().port}`, `127.0.0.1:${server.address().port}` ].includes(req.headers.host)) { send(403, { error: '仅允许本机访问' }); return; }
@@ -78,7 +80,7 @@ export function createServer(store, configFile) {
         const staticFiles = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
         if (Object.hasOwn(staticFiles, url.pathname)) {
           const [name, mime] = staticFiles[url.pathname]; send(200, fs.readFileSync(path.join(ROOT, 'web', name)), mime + '; charset=utf-8');
-        } else if (url.pathname === '/api/identity') send(200, { app: 'riverroom', configFile });
+        } else if (url.pathname === '/api/identity') send(200, { app: 'riverhush', configFile });
         else if (url.pathname === '/api/bootstrap') send(200, { token, config: publicConfig(loadConfig(configFile)), hands: summaries(store) });
         else if (url.pathname === '/api/hands') send(200, summaries(store));
         else if (url.pathname === '/api/play') send(200, playState());

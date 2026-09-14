@@ -11,15 +11,16 @@ export function readKey(path) {
   if (keys.length !== 1) throw Error('密钥文件包含多行内容，无法识别唯一密钥');
   return keys[0];
 }
-export function equity(hole, board, samples = 500, random = secureRandom) {
+export function equity(hole, board, samples = 500, random = secureRandom, opponents = 1) {
   const remaining = DECK.filter(c => !hole.includes(c) && !board.includes(c));
   let wins = 0;
   for (let n = 0; n < samples; n++) {
     const cards = [...remaining], draw = [];
-    for (let i = 0; i < 7 - board.length; i++) draw.push(cards.splice(Math.floor(random() * cards.length), 1)[0]);
-    const full = [...board, ...draw.slice(2)];
-    const cmp = compare(rankHand([...hole, ...full]), rankHand([...draw.slice(0, 2), ...full]));
-    wins += cmp > 0 ? 1 : cmp === 0 ? 0.5 : 0;
+    for (let i = 0; i < 2 * opponents + 5 - board.length; i++) draw.push(cards.splice(Math.floor(random() * cards.length), 1)[0]);
+    const full = [...board, ...draw.slice(2 * opponents)];
+    const own = rankHand([...hole, ...full]);
+    const comparisons = Array.from({ length: opponents }, (_, i) => compare(own, rankHand([...draw.slice(i * 2, i * 2 + 2), ...full])));
+    if (comparisons.every(c => c >= 0)) wins += 1 / (1 + comparisons.filter(c => c === 0).length);
   }
   return wins / samples;
 }
@@ -33,11 +34,11 @@ export function openingMix(hole) {
 export function baseline(view, { random = secureRandom, samples = 240 } = {}) {
   const { legal, player: p } = view, call = legal.call;
   // ponytail: uniform opponent range, replace with range-weighted sampling or a solver when strategy quality warrants it.
-  const eq = equity(view.hole, view.board, samples, random);
+  const eq = equity(view.hole, view.board, samples, random, view.stacks.filter((_, i) => i !== p && !view.folded?.[i]).length);
   const uncallable = Math.max(0, Math.max(...view.bets) - view.bets[p] - view.stacks[p]);
-  const pot = view.pot - uncallable, odds = call ? call / (pot + call) : 0, roll = random();
+  const pot = view.total ? view.total.reduce((n, v) => n + Math.min(v, view.total[p] + call), 0) : view.pot - uncallable, odds = call ? call / (pot + call) : 0, roll = random();
   let action = call ? 'call' : 'check';
-  if (view.street === 'preflop' && !view.history.length && p === view.button) {
+  if (view.stacks.length === 2 && view.street === 'preflop' && !view.history.length && p === view.button) {
     const mix = openingMix(view.hole);
     action = roll < mix.raise ? 'raise' : roll > 1 - mix.fold ? 'fold' : 'call';
   } else if (call && eq < odds + 0.07 && roll > 0.1) action = 'fold';
@@ -87,7 +88,7 @@ export async function choose(hand, profile) {
     if (!key) key = (profile.api_key || '').trim();
     if (!key && profile.api_key_file) key = readKey(profile.api_key_file);
     if ((profile.api_key_env || profile.api_key_file) && !key) throw Error('未配置 API Key');
-    const system = `You play heads-up no-limit Texas Hold'em against a human. Use only the supplied visible state. ` +
+    const system = `You play ${view.players}-player no-limit Texas Hold'em at seat ${view.player}. Seat 0 is human; every other seat is an independent opponent, never a teammate. Adapt to table size, position, folded players, all-ins and side pots. Use only the supplied visible state. ` +
       `All amounts are integer chips. A raise amount is the TOTAL street contribution, not the increment. ` +
       `Choose ONLY a legal action. Return one JSON object: {"action":"fold|check|call|raise","amount":null,"reason":"简短的中文决策摘要"}. ` +
       `For raises, amount must be an integer within raise_min and raise_max. No markdown. Strategy: ${profile.strategy}`;
@@ -115,10 +116,10 @@ export function review(hand, step) {
   let seed = [...`${hand.id}:${step}`].reduce((v, c) => (Math.imul(v, 31) + c.charCodeAt(0)) >>> 0, 1);
   const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
   const view = { player: p, hole: hand.hole[p], board: s.board, street: s.street, button: hand.button, big_blind: hand.bb,
-    stacks: s.stacks, bets: s.bets, pot: s.pot, legal: s.legal, history: hand.actions.slice(0, s.action_count) };
+    folded: s.folded || hand.stacks.map((_, p) => hand.actions.slice(0, s.action_count).some(a => a.player === p && a.action === 'fold')), total: s.total, stacks: s.stacks, bets: s.bets, pot: s.pot, legal: s.legal, history: hand.actions.slice(0, s.action_count) };
   const advice = baseline(view, { random, samples: 1000 }), call = s.legal.call;
-  const pot = s.pot - Math.max(0, Math.max(...s.bets) - s.bets[p] - s.stacks[p]);
+  const pot = s.total ? s.total.reduce((n, v) => n + Math.min(v, s.total[p] + call), 0) : s.pot - Math.max(0, Math.max(...s.bets) - s.bets[p] - s.stacks[p]);
   return { ...advice, player: p, pot_odds: call ? call / (pot + call) : 0,
-    spr: pot ? Math.min(...s.stacks) / pot : 0, samples: 1000,
-    summary: '仅使用该玩家当时可见信息；权益以均匀随机对手范围估算，约 ±3 个百分点（95% 最大抽样误差）。范围假设误差另计，不提供 GTO 评分或 EV 损失。' };
+    spr: pot ? Math.min(s.stacks[p], Math.max(0, ...s.stacks.filter((_, i) => i !== p && !view.folded[i]))) / pot : 0, samples: 1000,
+    summary: '仅使用该玩家当时可见信息；权益以所有未弃牌对手的均匀随机范围估算，约 ±3 个百分点（95% 最大抽样误差）。范围假设误差另计，不提供 GTO 评分或 EV 损失。' };
 }

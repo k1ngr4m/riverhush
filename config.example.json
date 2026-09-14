@@ -1,6 +1,7 @@
 {
   "database": "data/poker.sqlite3",
   "stack_bb": 100,
+  "players": 2,
   "small_blind": 1,
   "big_blind": 2,
   "default_opponent": "practice",

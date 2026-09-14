@@ -9,8 +9,9 @@ export const DEFAULT_CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'config
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v, max = 4000) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 export function validateConfig(c) {
+  if (object(c) && !Object.hasOwn(c, 'players')) c.players = 2;
   if (!object(c) || Object.keys(c).sort().join() !== Object.keys(DEFAULT_CONFIG).sort().join()) throw Error('配置字段须与 config.example.json 一致');
-  for (const [key, min, max] of [['stack_bb', 2, 1000], ['small_blind', 1, 10000], ['big_blind', 2, 20000]]) {
+  for (const [key, min, max] of [['players', 2, 9], ['stack_bb', 2, 1000], ['small_blind', 1, 10000], ['big_blind', 2, 20000]]) {
     if (!Number.isSafeInteger(c[key]) || c[key] < min || c[key] > max) throw Error(`${key} 必须为 ${min}–${max} 的整数`);
   }
   if (c.small_blind >= c.big_blind) throw Error('小盲必须小于大盲');

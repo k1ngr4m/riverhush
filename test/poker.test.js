@@ -12,11 +12,11 @@ import { ROOT, Store, DEFAULT_CONFIG, loadConfig, saveConfig, dbPath, migrate, a
 import { createServer } from '../src/web.js';
 
 const rng = (seed = 42) => () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
-const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'riverroom-test-'));
+const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'riverhush-test-'));
 const makeRecord = h => ({ hand: h.dump(), session: 'test', opponent: 'practice', opponent_name: '测试陪练',
   provider: 'baseline', model: 'baseline', strategy: '平衡', demo: false });
 async function cli(args, input = '', cwd = ROOT) {
-  const child = spawn(process.execPath, [path.join(ROOT, 'bin/riverroom.js'), ...args], { cwd, signal: AbortSignal.timeout(10000) });
+  const child = spawn(process.execPath, [path.join(ROOT, 'bin/riverhush.js'), ...args], { cwd, signal: AbortSignal.timeout(10000) });
   let stdout = '', stderr = '';
   child.stdout.on('data', c => stdout += c); child.stderr.on('data', c => stderr += c);
   child.stdin.end(input);
@@ -197,7 +197,7 @@ test('web serves replay, rejects foreign writes and saves notes/configuration', 
     next.opponents.deepseek.api_key = '';
     assert.equal((await fetch(base + '/api/config', { method: 'POST', headers, body: JSON.stringify(next) })).status, 200);
     assert.equal(loadConfig(file).opponents.deepseek.api_key, '');
-    const html = await (await fetch(base + '/')).text(); assert.ok(html.includes('riverroom web') || html.includes('riverroom'));
+    const html = await (await fetch(base + '/')).text(); assert.ok(html.includes('riverhush web') || html.includes('riverhush'));
     assert.ok(!html.includes('python3'));
   } finally { server.closeAllConnections(); server.close(); await once(server, 'close'); store.close(); fs.rmSync(folder, { recursive: true }); }
 });
@@ -211,9 +211,9 @@ test('single-writer lock is released and stale PIDs recover', () => {
   } finally { fs.rmSync(folder, { recursive: true }); }
 });
 
-test('riverroom web launches from any directory and repeated launch reuses the server', async () => {
+test('riverhush web launches from any directory and repeated launch reuses the server', async () => {
   const folder = temp();
-  const child = spawn(process.execPath, [path.join(ROOT, 'bin/riverroom.js'), 'web', '--home', folder, '--port', '0', '--no-open'], { cwd: os.tmpdir() });
+  const child = spawn(process.execPath, [path.join(ROOT, 'bin/riverhush.js'), 'web', '--home', folder, '--port', '0', '--no-open'], { cwd: os.tmpdir() });
   let output = '', errors = '';
   child.stderr.on('data', c => errors += c);
   try {
@@ -231,7 +231,7 @@ test('riverroom web launches from any directory and repeated launch reuses the s
 test('API credentials use environment then inline key then file, without entering model prompts', async () => {
   const folder=temp(), keyFile=path.join(folder,'key'), seen=[];
   fs.writeFileSync(keyFile,'file-test-key');
-  const envName='RIVERROOM_TEST_KEY_'+process.pid;
+  const envName='RIVERHUSH_TEST_KEY_'+process.pid;
   const server=http.createServer(async(req,res)=>{
     let body='';for await(const chunk of req)body+=chunk;
     seen.push({authorization:req.headers.authorization,body});
@@ -304,4 +304,109 @@ test('web plays, persists and resumes real hands with hidden cards, legal action
     const next=await post('start',{opponent:'llm',previous_id:id});assert.equal(next.status,200);assert.equal(next.record.hand.button,1);
     assert.equal((await action(next,'raise',next.record.hand.snapshots.at(-1).legal.raise_max)).status,200);
   } finally {releaseModel();server.closeAllConnections();server.close();await once(server,'close');model.closeAllConnections();model.close();await once(model,'close');store.close();fs.rmSync(folder,{recursive:true});}
+});
+
+test('2–9 seats: order, side pots, short all-in reopening, privacy and chip conservation', () => {
+  for (const players of [1, 10, 2.5, '6']) assert.throws(() => new Hand({ players }));
+  for (const players of [3, 6, 9]) {
+    const h = new Hand({ players });
+    assert.deepEqual(h.bets, Array.from({ length: players }, (_, p) => p === 1 ? 1 : p === 2 ? 2 : 0));
+    const order = [];
+    while (h.street === 'preflop') { order.push(h.actor); h.act({ action: h.legal().call ? 'call' : 'check' }); }
+    assert.deepEqual(order, Array.from({ length: players }, (_, p) => (p + 3) % players));
+    assert.equal(h.actor, 1);
+    const visible = publicRecord(makeRecord(h));
+    assert.ok(visible.hand.hole.slice(1).every(cards => cards.join() === '??,??'));
+    for (let p = 0; p < players; p++) assert.deepEqual(h.view(p).hole, h.hole[p]);
+  }
+  let h = new Hand({ stack: [200, 15, 200], button: 0 });
+  h.act({ action: 'raise', amount: 10 }); h.act({ action: 'raise', amount: 15 }); h.act({ action: 'call' });
+  assert.equal(h.actor, 0); assert.ok(!h.legal().actions.includes('raise'));
+  h.act({ action: 'call' }); assert.equal(h.street, 'flop');
+  h = new Hand({ stack: [200, 15, 18], button: 0 });
+  h.act({ action: 'raise', amount: 10 }); h.act({ action: 'raise', amount: 15 }); h.act({ action: 'raise', amount: 18 });
+  // Cumulative short raises reopen, provided another opponent still has chips.
+  h = new Hand({ stack: [200, 200, 15, 18], button: 1 });
+  h.act({ action: 'raise', amount: 10 }); h.act({ action: 'call' });
+  h.act({ action: 'raise', amount: 15 }); h.act({ action: 'raise', amount: 18 });
+  assert.equal(h.actor, 0); assert.ok(h.legal().actions.includes('raise')); assert.equal(h.legal().raise_min, 26);
+  h = new Hand({ stack: [20, 50, 100], button: 2 });
+  h.hole = [['As','Ad'], ['Ks','Kd'], ['Qs','Qd']];
+  h.act({ action: 'raise', amount: 100 }); h.act({ action: 'call' });
+  // Install a deterministic runout without changing contributions or turn order.
+  h.deck = ['3h','9h','2h','8h','7h','4c','5d','6s'];
+  h.act({ action: 'call' });
+  assert.equal(h.done, true); assert.deepEqual(h.result.refunds, [0,0,50]);
+  assert.deepEqual(h.result.pots.map(p => [p.amount,p.winners]), [[60,[0]],[60,[1]]]);
+  assert.deepEqual(h.result.net, [40,10,-50]);
+  // A checked player cannot reopen after a sub-minimum all-in bet.
+  h = new Hand({ stack: [200, 200, 3] });
+  h.act({ action: 'call' }); h.act({ action: 'call' }); h.act({ action: 'check' });
+  h.act({ action: 'check' }); h.act({ action: 'raise', amount: 1 });
+  assert.equal(h.legal().raise_min, 3); h.act({ action: 'call' });
+  assert.equal(h.actor, 1); assert.ok(!h.legal().actions.includes('raise'));
+  // Folded chips remain in the pot; the first eligible seat left of BTN gets the odd chip.
+  h = new Hand({ players: 3 }); h.act({ action: 'call' }); h.act({ action: 'fold' }); h.act({ action: 'check' });
+  h.street='river'; h.board='As Ks Qs Js Ts'.split(' ');
+  h.act({ action: 'check' }); h.act({ action: 'check' });
+  assert.deepEqual(h.result.net, [0,-1,1]);
+  // Different folded contributions do not create duplicate pots with the same eligibility.
+  h = new Hand({ players: 5 }); h.street='river';h.board='As Ks Qs Js Ts'.split(' ');
+  h.total=[4,4,3,2,1];h.stacks=h.total.map(n=>200-n);h.folded=[false,false,true,true,true];
+  h.finish([0,1],'showdown');assert.equal(h.result.pots.length,1);assert.deepEqual(h.result.net,[3,3,-3,-2,-1]);
+  const legacy = new Hand().dump(); delete legacy.folded; delete legacy.acted;
+  const restored = Hand.restore(legacy); restored.act({ action:'call' }); restored.act({ action:'check' });
+  assert.equal(restored.street,'flop');
+  const oldConfig = structuredClone(DEFAULT_CONFIG); delete oldConfig.players;
+  const folder=temp(); const oldFile=path.join(folder,'config.json');fs.writeFileSync(oldFile,JSON.stringify(oldConfig));
+  try { assert.equal(loadConfig(oldFile).players,2); } finally { fs.rmSync(folder,{recursive:true,force:true}); }
+  const random = rng(82);
+  for (let i = 0; i < 800; i++) {
+    const players = 2 + i % 8;
+    const h = new Hand({ stack: Array.from({ length: players }, () => 2 + Math.floor(random() * 200)), button: i % players, random });
+    let n = 0;
+    while (!h.done) {
+      assert.equal(h.folded[h.actor], false);
+      assert.equal(h.stacks.reduce((a,b)=>a+b,0)+h.pot, h.starting.reduce((a,b)=>a+b,0));
+      const l = h.legal(), action = l.actions[Math.floor(random()*l.actions.length)];
+      h.act({ action, amount: action === 'raise' ? l.raise_min + Math.floor(random()*(l.raise_max-l.raise_min+1)) : null });
+      assert.ok(++n < 250);
+    }
+    assert.equal(h.result.net.reduce((a,b)=>a+b,0), 0); assert.ok(h.stacks.every(n => n >= 0));
+    assert.equal(new Set([...h.hole.flat(),...h.board]).size, 2*players+h.board.length);
+  }
+  assert.ok(Math.abs(equity(['2s','3s'], ['As','Ks','Qs','Js','Ts'], 10, rng(), 8) - 1/9) < 1e-12);
+});
+
+test('multiplayer web and CLI persist table size, continue after hero folds and isolate model seats', async () => {
+  const home = temp(), file = path.join(home, 'config.json'), config = loadConfig(file), seen = [];
+  const model = http.createServer(async (req, res) => {
+    const chunks=[]; for await (const c of req) chunks.push(c);
+    const body=JSON.parse(Buffer.concat(chunks)), view=JSON.parse(body.messages[1].content); seen.push(view);
+    assert.match(body.messages[0].content, /6-player/); assert.equal(view.hole.length,2); assert.equal('deck' in view,false);
+    res.end(JSON.stringify({ choices:[{message:{content:JSON.stringify({action:view.legal.call?'call':'check',reason:'test seat '+view.player})}}] }));
+  });
+  await new Promise(resolve=>model.listen(0,'127.0.0.1',resolve));
+  config.players=6; config.opponents.multi={name:'多人测试',provider:'openai-compatible',strategy:'平衡',model:'test',base_url:`http://127.0.0.1:${model.address().port}`,api_key_env:'',parameters:{},timeout_seconds:5};
+  saveConfig(file,config);const store=new Store(dbPath(config,file)), server=createServer(store,file);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const base=`http://127.0.0.1:${server.address().port}`, bootstrap=await (await fetch(base+'/api/bootstrap')).json();
+  const post=async(cmd,body)=>fetch(base+'/api/play/'+cmd,{method:'POST',headers:{'Content-Type':'application/json','X-Poker-Token':bootstrap.token},body:JSON.stringify(body)});
+  try {
+    for(const players of [1,10,2.5,'6',null]) assert.equal((await post('start',{previous_id:null,opponent:'multi',players})).status,400);
+    let response=await post('start',{previous_id:null,opponent:'multi'});assert.equal(response.status,200);
+    let state=await response.json();assert.equal(state.record.hand.stacks.length,6);assert.equal(state.record.hand.snapshots.at(-1).actor,0);
+    assert.deepEqual(seen.map(v=>v.player),[3,4,5]);assert.ok(state.record.hand.actions.every(a=>a.reason==='对局结束后可见'));
+    assert.ok(state.record.hand.hole.slice(1).every(h=>h.join()==='??,??'));
+    response=await post('action',{id:state.record.hand.id,version:state.record.hand.actions.length,action:'fold'});
+    state=await response.json(); assert.equal(state.record.hand.done,true);assert.ok(state.record.hand.actions.length>10);
+    assert.deepEqual([...new Set(seen.map(v=>v.player))].sort(),[1,2,3,4,5]);
+    const recorded=store.get(state.record.hand.id).hand;
+    seen.forEach(v=>assert.deepEqual(v.hole,recorded.hole[v.player]));
+    const before=review(recorded,0), changed=structuredClone(recorded); changed.folded.fill(true);
+    assert.deepEqual(review(changed,0),before);
+    const run=await cli(['--home',home,'--players','9','--opponent','practice','--hands','1'],'q\n',os.tmpdir());assert.equal(run.code,0);assert.match(run.stdout,/9 人无限注/);
+    const pending=store.all().find(r=>!r.hand.done);assert.equal(pending.hand.stacks.length,9);
+    const resumed=await cli(['--home',home,'--resume','--hands','1'],'q\n',os.tmpdir());assert.equal(resumed.code,0);assert.match(resumed.stdout,/9 人无限注/);
+  } finally { await new Promise(resolve=>server.close(resolve));await new Promise(resolve=>model.close(resolve));store.close();fs.rmSync(home,{recursive:true,force:true}); }
 });

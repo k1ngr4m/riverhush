@@ -51,29 +51,32 @@ export function rankHand(cards) {
 }
 
 export class Hand {
-  constructor({ stack = 200, smallBlind = 1, bigBlind = 2, button = 0, random = secureRandom } = {}) {
-    const stacks = Array.isArray(stack) ? [...stack] : [stack, stack];
+  constructor({ stack = 200, smallBlind = 1, bigBlind = 2, button = 0, players = 2, random = secureRandom } = {}) {
+    const stacks = Array.isArray(stack) ? [...stack] : Array.from({ length: players }, () => stack);
     if (!Number.isSafeInteger(smallBlind) || !Number.isSafeInteger(bigBlind) || smallBlind <= 0 || smallBlind >= bigBlind ||
-      stacks.length !== 2 || stacks.some(s => !Number.isSafeInteger(s) || s < bigBlind) || ![0, 1].includes(button)) {
+      !Number.isInteger(players) || stacks.length < 2 || stacks.length > 9 || stacks.some(s => !Number.isSafeInteger(s) || s < bigBlind) || !Number.isInteger(button) || button < 0 || button >= stacks.length) {
       throw Error('筹码必须为整数，起始筹码至少一个大盲，且 0 < 小盲 < 大盲');
     }
     Object.assign(this, {
       id: randomUUID().replaceAll('-', ''), created: new Date().toISOString(), starting: [...stacks], stacks,
       sb: smallBlind, bb: bigBlind, button, deck: shuffle([...DECK], random), hole: [], board: [], actions: [], snapshots: [],
-      street: 'preflop', bets: [0, 0], total: [0, 0], last_raise: bigBlind, current: bigBlind,
-      pending: [button, 1 - button], done: false, result: null,
+      street: 'preflop', folded: stacks.map(() => false), acted: stacks.map(() => null), bets: stacks.map(() => 0), total: stacks.map(() => 0), last_raise: bigBlind, current: bigBlind,
+      pending: [], done: false, result: null,
     });
-    this.hole = [0, 1].map(() => [this.deck.pop(), this.deck.pop()]);
-    this.pay(button, smallBlind); this.pay(1 - button, bigBlind); this.advance();
+    this.hole = stacks.map(() => [this.deck.pop(), this.deck.pop()]);
+    const sb = stacks.length === 2 ? button : (button + 1) % stacks.length, bb = (sb + 1) % stacks.length;
+    this.pay(sb, smallBlind); this.pay(bb, bigBlind); this.pending = this.order(bb + 1); this.advance();
   }
   get actor() { return this.done ? null : this.pending[0] ?? null; }
-  get pot() { return this.total[0] + this.total[1]; }
+  get pot() { return this.total.reduce((a, b) => a + b, 0); }
+  order(start) { return this.stacks.map((_, i) => (start + i) % this.stacks.length); }
   pay(p, amount) { this.stacks[p] -= amount; this.bets[p] += amount; this.total[p] += amount; }
   legal() {
     if (this.actor === null) return {};
     const p = this.actor, call = Math.min(this.stacks[p], Math.max(0, this.current - this.bets[p]));
     const max = this.stacks[p] + this.bets[p], min = this.current + this.last_raise;
-    const canRaise = this.stacks[1 - p] > 0 && max > this.current;
+    const canRaise = this.stacks.some((s, i) => i !== p && s > 0 && !this.folded[i]) && max > this.current &&
+      (this.acted[p] === null || this.current - this.acted[p] >= this.last_raise);
     const actions = call ? ['fold', 'call'] : ['check'];
     if (canRaise) actions.push('raise');
     return { actions, call, raise_min: canRaise ? Math.min(min, max) : null, raise_max: canRaise ? max : null, full_raise_min: min };
@@ -96,52 +99,73 @@ export class Hand {
     }
     this.pay(p, paid);
     this.actions.push({ ...meta, player: p, street: this.street, action, amount: paid, to: this.bets[p], source, reason });
-    if (action === 'fold') { this.finish([1 - p], 'fold'); return; }
-    this.pending = action === 'raise' ? [1 - p] : this.pending.slice(1);
+    if (action === 'fold') this.folded[p] = true;
+    this.acted[p] = this.current;
+    this.pending = action === 'raise' ? this.order(p + 1).filter(i => i !== p) : this.pending.slice(1);
     this.advance();
   }
   advance() {
-    this.pending = this.pending.filter(p => this.stacks[p] > 0 && (this.stacks[1 - p] > 0 || this.bets[p] < this.current));
+    const live = this.stacks.map((_, p) => p).filter(p => !this.folded[p]);
+    if (live.length === 1) { this.finish(live, 'fold'); return; }
+    this.pending = this.pending.filter(p => !this.folded[p] && this.stacks[p] > 0 &&
+      (live.some(i => i !== p && this.stacks[i] > 0) || this.bets[p] < this.current));
     if (this.pending.length) { this.snapshot(); return; }
-    if (this.street === 'river') {
-      const cmp = compare(...this.hole.map(h => rankHand([...h, ...this.board])));
-      this.finish(cmp === 0 ? [0, 1] : cmp > 0 ? [0] : [1], 'showdown'); return;
-    }
+    if (this.street === 'river') { this.finish(live, 'showdown'); return; }
     this.street = STREETS[STREETS.indexOf(this.street) + 1]; this.deck.pop();
     this.board.push(...Array.from({ length: this.street === 'flop' ? 3 : 1 }, () => this.deck.pop()));
-    this.bets = [0, 0]; this.current = 0; this.last_raise = this.bb;
-    if (this.stacks.every(s => s > 0)) { this.pending = [1 - this.button, this.button]; this.snapshot(); }
-    else { this.snapshot(); this.advance(); }
+    this.bets.fill(0); this.acted.fill(null); this.current = 0; this.last_raise = this.bb;
+    this.pending = this.order(this.button + 1).filter(p => !this.folded[p] && this.stacks[p] > 0);
+    if (this.pending.length < 2) this.pending = [];
+    if (this.pending.length) this.snapshot(); else { this.snapshot(); this.advance(); }
   }
-  finish(winners, kind) {
-    const refunds = [0, 0], larger = this.total[0] > this.total[1] ? 0 : 1;
-    const excess = Math.abs(this.total[0] - this.total[1]); refunds[larger] = excess;
-    this.stacks[larger] += excess; this.total[larger] -= excess; this.bets[larger] = Math.max(0, this.bets[larger] - excess);
-    const pot = this.pot;
-    for (const p of winners) this.stacks[p] += Math.floor(pot / winners.length);
-    if (pot % winners.length) this.stacks[[1 - this.button, this.button].find(p => winners.includes(p))]++;
-    this.result = { winners, kind, pot, refunds, net: this.stacks.map((s, p) => s - this.starting[p]),
-      hands: kind === 'showdown' ? this.hole.map(h => HAND_NAMES[rankHand([...h, ...this.board])[0]]) : null };
-    this.total = [0, 0]; this.bets = [0, 0]; this.done = true; this.pending = []; this.snapshot();
+  finish(live, kind) {
+    const refunds = this.stacks.map(() => 0), pots = [], winners = new Set();
+    const ranks = kind === 'showdown' ? this.hole.map(h => rankHand([...h, ...this.board])) : null;
+    let previous = 0;
+    for (const level of [...new Set(this.total)].filter(n => n > 0).sort((a, b) => a - b)) {
+      const contributors = this.total.map((n, p) => n >= level ? p : -1).filter(p => p >= 0);
+      const amount = (level - previous) * contributors.length; previous = level;
+      if (contributors.length === 1) { refunds[contributors[0]] += amount; this.stacks[contributors[0]] += amount; continue; }
+      const eligible = contributors.filter(p => live.includes(p));
+      // Uncontested pots go to the last live player, including dead money from folds.
+      const candidates = eligible.length ? eligible : live;
+      const best = ranks ? candidates.reduce((a, b) => compare(ranks[a], ranks[b]) >= 0 ? a : b) : candidates[0];
+      const won = candidates.filter(p => !ranks || compare(ranks[p], ranks[best]) === 0);
+      const previousPot = pots.at(-1);
+      if (previousPot && previousPot.eligible.join() === candidates.join()) previousPot.amount += amount;
+      else pots.push({ amount, eligible: candidates, winners: won });
+    }
+    for (const { amount, winners: won } of pots) {
+      const order = this.order(this.button + 1).filter(p => won.includes(p));
+      order.forEach((p, i) => { this.stacks[p] += Math.floor(amount / won.length) + (i < amount % won.length ? 1 : 0); winners.add(p); });
+    }
+    this.result = { winners: [...winners].sort((a, b) => a - b), kind, pot: pots.reduce((n, p) => n + p.amount, 0), pots, refunds,
+      net: this.stacks.map((s, p) => s - this.starting[p]), hands: ranks ? ranks.map(r => HAND_NAMES[r[0]]) : null };
+    this.total.fill(0); this.bets.fill(0); this.done = true; this.pending = []; this.snapshot();
   }
   view(player) {
     return { player, hole: [...this.hole[player]], board: [...this.board], street: this.street, button: this.button,
-      big_blind: this.bb, stacks: [...this.stacks], bets: [...this.bets], pot: this.pot, legal: this.legal(),
+      players: this.stacks.length, folded: [...this.folded], total: [...this.total], big_blind: this.bb, stacks: [...this.stacks], bets: [...this.bets], pot: this.pot, legal: this.legal(),
       history: this.actions.map(({ player, street, action, amount, to }) => ({ player, street, action, amount, to })) };
   }
   snapshot() {
     this.snapshots.push({ street: this.street, board: [...this.board], stacks: [...this.stacks], bets: [...this.bets],
-      pot: this.pot, actor: this.actor, legal: this.legal(), action_count: this.actions.length, done: this.done });
+      folded: [...this.folded], total: [...this.total], pot: this.pot, actor: this.actor, legal: this.legal(), action_count: this.actions.length, done: this.done });
   }
   dump() { return structuredClone({ ...this }); }
-  static restore(data) { return Object.assign(Object.create(Hand.prototype), structuredClone(data)); }
+  static restore(data) {
+    const h = Object.assign(Object.create(Hand.prototype), structuredClone(data));
+    h.folded ||= h.stacks.map((_, p) => h.actions.some(a => a.player === p && a.action === 'fold'));
+    h.acted ||= h.stacks.map((_, p) => h.actions.filter(a => a.street === h.street && a.player === p).at(-1)?.to ?? null);
+    return h;
+  }
 }
 export function publicRecord(record) {
   const result = structuredClone(record), h = result.hand;
   delete h.deck;
   if (!h.done) {
-    h.hole[1] = ['??', '??'];
-    for (const a of h.actions) if (a.player === 1) { a.reason = '对局结束后可见'; delete a.equity; }
+    h.hole = h.hole.map((cards, p) => p === 0 ? cards : ['??', '??']);
+    for (const a of h.actions) if (a.player !== 0) { a.reason = '对局结束后可见'; delete a.equity; }
   }
   return result;
 }

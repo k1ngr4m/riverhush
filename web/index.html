@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101615">
-  <title>Riverroom · 德州实验室</title>
+  <title>听河 · Riverhush</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%2398d6b2'/%3E%3Ctext x='12' y='48' font-family='Georgia' font-size='55' font-style='italic' fill='%2314291e'%3Er.%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
@@ -12,7 +12,7 @@
 <body>
   <a class="skip" href="#main">跳转到内容</a>
   <aside class="sidebar">
-    <a class="brand" href="/" aria-label="Riverroom 首页"><span class="brand-mark">r.</span><span>riverroom<small>德州实验室</small></span></a>
+    <a class="brand" href="/" aria-label="听河首页"><span class="brand-mark">r.</span><span>听河<small>RIVERHUSH</small></span></a>
     <div class="workspace-label">你的扑克工作台</div>
     <nav aria-label="主导航">
       <button class="nav active" data-page="play"><svg class="nav-symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM12 7l4 5-4 5-4-5z"/></svg>开始对局</button>
@@ -31,7 +31,7 @@
       <div class="play-layout">
         <section class="panel replay" aria-label="当前牌局">
           <div class="panel-heading replay-heading"><div><span id="play-number" class="tiny-label">YOUR NEXT HAND</span><h2 id="play-match">选好对手，开始一手牌。</h2></div><span id="play-street" class="tag">等待发牌</span></div>
-          <div class="table-scene">
+          <div id="play-opponents" class="opponents-grid" hidden></div><div id="play-table" class="table-scene">
             <div class="table-rim"></div>
             <div class="seat villain"><div class="seat-meta"><span id="play-villain-name">模型对手</span><span id="play-villain-position" class="position">BB</span></div><div id="play-villain-cards" class="cards"></div><div id="play-villain-stack" class="stack">— BB</div></div>
             <div class="community"><span class="pot-label">POT</span><div id="play-pot" class="pot">0 BB</div><div id="play-board" class="cards board"></div><div id="play-caption" class="table-caption">准备就绪，即可发牌</div></div>
@@ -49,7 +49,7 @@
           </div>
         </section>
         <aside class="play-aside">
-          <section class="panel play-setup"><div class="panel-heading"><h2>你的牌桌</h2><span class="tag">HEADS-UP</span></div><label for="play-opponent">选择对手</label><select id="play-opponent"></select><p id="play-strategy" class="fine"></p><button id="play-start" class="primary" disabled>开始对局</button><button id="play-resume" class="primary" hidden>继续当前对局</button><button id="play-sync" class="text-button">刷新当前牌局</button><p class="fine">关闭页面会保留手牌。也可以在终端使用 riverroom --resume 继续。</p></section>
+          <section class="panel play-setup"><div class="panel-heading"><h2>你的牌桌</h2><span class="tag">2–9 PLAYERS</span></div><label for="play-players">牌桌人数（含你）</label><select id="play-players"><option value="">使用配置人数</option><option value="2">2 人 · 你 + 1 位电脑</option><option value="3">3 人 · 你 + 2 位电脑</option><option value="4">4 人 · 你 + 3 位电脑</option><option value="5">5 人 · 你 + 4 位电脑</option><option value="6">6 人 · 你 + 5 位电脑</option><option value="7">7 人 · 你 + 6 位电脑</option><option value="8">8 人 · 你 + 7 位电脑</option><option value="9">9 人 · 你 + 8 位电脑</option></select><label for="play-opponent">电脑玩家模型与策略</label><select id="play-opponent"></select><p id="play-strategy" class="fine"></p><button id="play-start" class="primary" disabled>开始对局</button><button id="play-resume" class="primary" hidden>继续当前对局</button><button id="play-sync" class="text-button">刷新当前牌局</button><p class="fine">关闭页面会保留手牌。也可以在终端使用 riverhush --resume 继续。</p></section>
           <section class="panel actions-panel"><div class="panel-heading"><h2>本手行动</h2><span class="muted">自动记录</span></div><div id="play-history" class="action-list"><p class="fine">发牌后显示行动记录</p></div></section>
         </aside>
       </div>
@@ -65,18 +65,18 @@
           <div id="hands" class="hand-list"></div>
         </section>
         <section class="replay panel" aria-label="手牌回放">
-          <div id="replay-empty" class="empty"><span class="empty-mark">♠</span><h2>从一手牌开始</h2><p>在网页或终端完成对局，回到这里逐步复盘。<br>也可以生成演示数据，先熟悉工作台。</p><code>riverroom</code><button class="secondary start-cli">查看启动指南</button></div>
+          <div id="replay-empty" class="empty"><span class="empty-mark">♠</span><h2>从一手牌开始</h2><p>在网页或终端完成对局，回到这里逐步复盘。<br>也可以生成演示数据，先熟悉工作台。</p><code>riverhush</code><button class="secondary start-cli">查看启动指南</button></div>
           <div id="replay-content" hidden>
             <div class="panel-heading replay-heading"><div><span class="tiny-label" id="hand-number"></span><h2 id="match-name"></h2></div><button id="bookmark" class="quiet" aria-pressed="false">☆ 收藏</button></div>
             <div id="street-tabs" class="street-tabs" aria-label="跳转到阶段"></div>
-            <div class="table-scene">
+            <div id="opponents" class="opponents-grid" hidden></div><div id="replay-table" class="table-scene">
               <div class="table-rim"></div>
               <div class="seat villain"><div class="seat-meta"><span id="villain-name"></span><span id="villain-position" class="position"></span></div><div id="villain-cards" class="cards"></div><div id="villain-stack" class="stack"></div></div>
               <div class="community"><span class="pot-label">POT</span><div id="pot" class="pot"></div><div id="board" class="cards board"></div><div id="table-caption" class="table-caption"></div></div>
               <div class="seat hero"><div id="hero-cards" class="cards"></div><div class="seat-meta"><span>你 <small>HERO</small></span><span id="hero-position" class="position"></span></div><div id="hero-stack" class="stack"></div></div>
               <div id="turn-badge" class="turn-badge"></div>
             </div>
-            <div class="replay-controls"><div class="control-buttons"><button id="prev" class="square secondary" aria-label="上一步">←</button><button id="autoplay" class="secondary">播放</button><button id="next" class="square secondary" aria-label="下一步">→</button></div><input id="step" type="range" min="0" value="0" aria-label="回放节点"><span id="step-label" class="mono"></span></div>
+            <p id="replay-pots" class="pot-results" hidden></p><div class="replay-controls"><div class="control-buttons"><button id="prev" class="square secondary" aria-label="上一步">←</button><button id="autoplay" class="secondary">播放</button><button id="next" class="square secondary" aria-label="下一步">→</button></div><input id="step" type="range" min="0" value="0" aria-label="回放节点"><span id="step-label" class="mono"></span></div>
             <div class="replay-options"><label><input type="checkbox" id="reveal">显示对手手牌</label><span>← → 切换节点 · 空格播放</span></div>
             <div class="notes"><div class="panel-heading"><h2>复盘笔记</h2><span id="note-status" role="status" class="muted"></span></div><textarea id="note" rows="3" placeholder="当时给对手什么范围？这个尺寸想让哪些牌跟注？" aria-label="复盘笔记"></textarea><button id="save-note" class="secondary">保存笔记</button></div>
           </div>
@@ -101,7 +101,7 @@
         <div class="panel-heading"><h2 id="model-title">编辑模型</h2><span class="tag">保存到本机</span></div>
         <form id="model-form">
           <fieldset class="model-fields"><legend>对手信息</legend>
-            <label>对手标识<input id="model-id" required pattern="[a-zA-Z0-9_-]{1,40}" maxlength="40" placeholder="例如 deepseek" autocomplete="off"><small>用于 riverroom --opponent 标识；保存后不可改名。</small></label>
+            <label>对手标识<input id="model-id" required pattern="[a-zA-Z0-9_-]{1,40}" maxlength="40" placeholder="例如 deepseek" autocomplete="off"><small>用于 riverhush --opponent 标识；保存后不可改名。</small></label>
             <label>显示名称<input id="model-name" required maxlength="4000" placeholder="例如 DeepSeek · 平衡型"></label>
           </fieldset>
           <fieldset id="connection-fields" class="model-fields"><legend>模型连接 · OpenAI 兼容接口</legend>
@@ -112,8 +112,9 @@
             <label>请求超时（秒）<input id="model-timeout" type="number" required min="1" max="120" step="1"></label>
           </fieldset>
           <fieldset class="model-fields"><legend>对战策略</legend>
+            <label class="field-wide">策略预设<select id="strategy-preset"></select><small>选择预设后仍可修改策略文字；点击「保存模型」才会生效。</small></label>
             <label class="field-wide">策略提示<textarea id="model-strategy" required maxlength="4000" rows="4"></textarea><small id="strategy-help">默认偏 GTO；可以改成紧凶、松凶，或写出你想练习的打法。</small></label>
-            <label class="check-field field-wide"><input id="model-default" type="checkbox">设为默认对手（直接输入 riverroom 时使用）</label>
+            <label class="check-field field-wide"><input id="model-default" type="checkbox">设为默认对手（直接输入 riverhush 时使用）</label>
           </fieldset>
           <details id="model-advanced" class="model-advanced"><summary>高级生成参数</summary><label for="model-parameters" class="fine">JSON 参数，可配置 token 上限、temperature 和思考模式。</label><textarea id="model-parameters" rows="6" spellcheck="false"></textarea></details>
           <div class="config-footer"><p id="model-status" role="status"></p><div class="heading-actions"><button id="cancel-model" type="button" class="secondary">取消</button><button id="save-model" type="submit" class="primary">保存模型</button></div></div>
@@ -121,8 +122,8 @@
       </section>
       <details id="advanced-config" class="panel config-panel"><summary>高级：完整配置 JSON</summary><p class="muted">牌桌规则等设置可在这里编辑。api_key 可直接填写密钥；•••••••• 表示保留已保存的密钥，填空字符串或删除字段可清除。</p><form id="config-form"><label class="sr-only" for="config-editor">JSON 模型与牌桌配置</label><textarea id="config-editor" rows="24" spellcheck="false"></textarea><div class="config-footer"><p>新启动的 CLI 对局使用保存后的配置。</p><button class="primary" type="submit">保存完整配置</button></div><div id="config-status" role="status"></div></form></details>
     </section>
-    <footer>riverroom <span>本地对局 / 持续学习</span><span>训练筹码 · 无抽水</span></footer>
+    <footer>听河 · Riverhush <span>本地对局 / 持续学习</span><span>训练筹码 · 无抽水</span></footer>
   </main>
-  <dialog id="cli-dialog"><div class="dialog-heading"><h2>从终端开始一手牌</h2><button id="close-dialog" class="quiet" aria-label="关闭指南">✕</button></div><p>在任意目录打开终端，输入 riverroom 即可对局。</p><h3>先试一局 · 无需 API Key</h3><code>riverroom --opponent practice</code><h3>与你的 DeepSeek 对局</h3><p>密钥路径可在「模型与策略」中配置，也可设置 DEEPSEEK_API_KEY 环境变量。</p><code>riverroom --opponent deepseek</code><h3>本地模型 / 中断续局</h3><code>riverroom --opponent local<br>riverroom --resume</code><h3>想先看看复盘？</h3><code>riverroom demo --hands 12</code><p class="fine">完成后点击工作台「刷新数据」。演示牌局与真实对局分开展示。</p></dialog>
+  <dialog id="cli-dialog"><div class="dialog-heading"><h2>从终端开始一手牌</h2><button id="close-dialog" class="quiet" aria-label="关闭指南">✕</button></div><p>在任意目录打开终端，输入 riverhush 即可对局。</p><h3>先试一局 · 无需 API Key</h3><code>riverhush --opponent practice</code><h3>与你的 DeepSeek 对局</h3><p>密钥路径可在「模型与策略」中配置，也可设置 DEEPSEEK_API_KEY 环境变量。</p><code>riverhush --opponent deepseek</code><h3>本地模型 / 中断续局</h3><code>riverhush --opponent local<br>riverhush --resume</code><h3>想先看看复盘？</h3><code>riverhush demo --hands 12</code><p class="fine">完成后点击工作台「刷新数据」。演示牌局与真实对局分开展示。</p></dialog>
 </body>
 </html>

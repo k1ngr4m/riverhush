@@ -331,3 +331,16 @@ dialog code { display: block; background: #101a13; border: 1px solid var(--line)
 @media (max-width: 1180px) { .play-layout { grid-template-columns: 1fr }.play-aside { display: grid; grid-template-columns: 1fr 1fr } }
 @media (max-width: 650px) { .play-aside { grid-template-columns: 1fr }.play-control-area { padding: 16px }.play-basic-actions button { min-width: 0; flex: 1 }#play-result { flex-direction: column; align-items: flex-start }.play-raise-input { gap: 7px }.play-raise-input button { padding: 8px 10px } }
 @media (max-width: 400px) { .brand > span:last-child { display: none } }
+
+/* Multiplayer seats stay readable at every table size. */
+.opponents-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:18px 20px 0}
+.opponent-seat{min-width:0;text-align:center;background:#182822;border:1px solid #34473e;border-radius:10px;padding:12px 8px;color:#bbc9c1}
+.opponent-seat.acting{border-color:#98d6b2;box-shadow:0 0 0 1px #98d6b2}
+.opponent-seat.folded{opacity:.5}.opponent-seat .seat-meta{justify-content:space-between;font-size:12px;margin-bottom:10px}
+.opponent-seat .cards{justify-content:center;gap:5px}.opponent-seat .card{width:34px;height:47px;font-size:18px}.opponent-seat .suit{font-size:16px}
+.opponent-seat .stack{margin:8px 0 4px;font-size:14px}.opponent-seat small{font-size:11px}
+.table-scene.multiplayer{height:390px}.multiplayer .villain{display:none}.multiplayer .community{top:70px}.multiplayer .table-rim{top:28px;height:255px}
+.play-setup select{margin-bottom:14px}#play-result-text{line-height:1.8}#table-caption{max-width:520px;line-height:1.6}
+@media(max-width:650px){.opponents-grid{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px 12px 0;gap:8px}.table-scene.multiplayer{height:370px}}
+
+.pot-results{padding:0 22px;color:#98d6b2;font-size:13px;line-height:1.8;overflow-wrap:anywhere}

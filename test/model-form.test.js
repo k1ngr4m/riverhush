@@ -29,7 +29,21 @@ test('web model form adds, edits, selects default and retains valid config on er
   const field=(id,value)=>{element('#model-'+id).value=value;element('#model-form').oninput();};
   edit('deepseek');
   assert.equal(element('#model-key-file').value,'deepseek-api-key');
+  assert.equal(element('#strategy-preset').value,'gto');
+  const presets=vm.runInContext('Object.keys(strategyPresets)',context);
+  assert.equal(presets.length,9);
+  for(const id of presets){
+    element('#strategy-preset').value=id;element('#strategy-preset').onchange();
+    assert.equal(element('#model-strategy').value,vm.runInContext(`strategyPresets[${JSON.stringify(id)}][1]`,context));
+    assert.equal(element('#model-key-file').value,'deepseek-api-key');
+    assert.equal(writes,0);
+  }
+  element('#strategy-preset').value='tag';element('#strategy-preset').onchange();await submit();
+  assert.equal(saved.opponents.deepseek.strategy,vm.runInContext('strategyPresets.tag[1]',context));
+  edit('deepseek');assert.equal(element('#strategy-preset').value,'tag');
+  writes=0;
   field('strategy','紧凶，减少翻前跟入。');element('#model-default').checked=true;
+  element('#model-strategy').oninput();assert.equal(element('#strategy-preset').value,'custom');
   await submit();
   assert.equal(saved.default_opponent,'deepseek');assert.equal(saved.opponents.deepseek.strategy,'紧凶，减少翻前跟入。');
   assert.deepEqual(saved.opponents.deepseek.parameters,DEFAULT_CONFIG.opponents.deepseek.parameters);
@@ -47,6 +61,7 @@ test('web model form adds, edits, selects default and retains valid config on er
   edit('deepseek');field('key-file','');field('parameters','{invalid');await submit();assert.equal(writes,2);
   field('parameters','{}');await submit();assert.equal(writes,3);assert.equal(Object.hasOwn(saved.opponents.deepseek,'api_key_file'),false);
   edit('practice');assert.equal(element('#connection-fields').disabled,true);assert.equal(element('#model-strategy').readOnly,true);
+  assert.equal(element('#strategy-preset').disabled,true);
   element('#model-default').checked=true;await submit();assert.equal(saved.default_opponent,'practice');
   assert.deepEqual(saved.opponents.practice,DEFAULT_CONFIG.opponents.practice);
 });
