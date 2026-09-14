@@ -6,9 +6,10 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { Hand, DECK, rankHand, compare, publicRecord } from '../src/engine.js';
-import { choose, baseline, equity, openingMix, readKey, review } from '../src/agents.js';
+import { Hand, DECK, rankHand, compare, publicRecord, recordFor } from '../src/engine.js';
+import { choose, baseline, equity, openingMix, review } from '../src/agents.js';
 import { ROOT, Store, DEFAULT_CONFIG, loadConfig, saveConfig, dbPath, migrate, acquireLock } from '../src/storage.js';
+import { strategyPresets, seatStrategies, seatProfile, validatePlayerTypes } from '../src/strategies.js';
 import { createServer } from '../src/web.js';
 
 const rng = (seed = 42) => () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
@@ -105,7 +106,7 @@ test('persistence, legacy migration and annotations survive further actions', ()
     assert.equal(store.get(h.id).note, '已有复盘笔记');
     assert.equal(migrate(source, destination), 1); assert.equal(migrate(source, destination), 0);
     const migratedFile = path.join(destination, 'config.json'), migratedConfig = loadConfig(migratedFile);
-    assert.equal(migratedConfig.opponents.deepseek.api_key_file, path.join(source, 'deepseek-api-key'));
+    assert.equal(Object.hasOwn(migratedConfig.opponents.llm, 'api_key_file'), false);
     const target = new Store(dbPath(migratedConfig, migratedFile));
     try { assert.equal(target.get(h.id).bookmarked, true); assert.equal(target.get(h.id).note, '已有复盘笔记'); } finally { target.close(); }
     const publicView = publicRecord(record); assert.equal(publicView.hand.deck, undefined); assert.deepEqual(publicView.hand.hole[1], ['??','??']);
@@ -113,22 +114,19 @@ test('persistence, legacy migration and annotations survive further actions', ()
   } finally { store.close(); fs.rmSync(source, { recursive: true }); fs.rmSync(destination, { recursive: true }); }
 });
 
-test('config and labeled key files validate without overwriting valid config', () => {
-  const folder = temp(), file = path.join(folder, 'config.json'), keyFile = path.join(folder, 'key');
+test('config validates without overwriting valid config', () => {
+  const folder = temp(), file = path.join(folder, 'config.json');
   try {
     const c = loadConfig(file), original = fs.readFileSync(file, 'utf8');
     for (const change of [{ big_blind: true }, { default_opponent: 'constructor' }]) assert.throws(() => saveConfig(file, { ...c, ...change }));
     assert.equal(fs.readFileSync(file, 'utf8'), original);
     const bad = structuredClone(c); bad.opponents.llm.base_url = 'https://example.com?key=secret'; assert.throws(() => saveConfig(file, bad));
-    const key = 'sk-' + 'a'.repeat(24); fs.writeFileSync(keyFile, 'DeepSeek\n' + key + '\n'); assert.equal(readKey(keyFile), key);
-    fs.writeFileSync(keyFile, key + '\n' + key); assert.throws(() => readKey(keyFile));
-    fs.writeFileSync(keyFile, 'other-token\n'); assert.equal(readKey(keyFile), 'other-token');
-    c.opponents.deepseek.api_key = 'inline-key'; saveConfig(file, c);
-    assert.equal(loadConfig(file).opponents.deepseek.api_key, 'inline-key');
+    c.opponents.llm.api_key = 'inline-key'; saveConfig(file, c);
+    assert.equal(loadConfig(file).opponents.llm.api_key, 'inline-key');
     for (const key of [123, null, 'key\r\nheader']) {
-      c.opponents.deepseek.api_key = key; assert.throws(() => saveConfig(file, c));
+      c.opponents.llm.api_key = key; assert.throws(() => saveConfig(file, c));
     }
-    assert.equal(loadConfig(file).opponents.deepseek.api_key, 'inline-key');
+    assert.equal(loadConfig(file).opponents.llm.api_key, 'inline-key');
   } finally { fs.rmSync(folder, { recursive: true }); }
 });
 
@@ -168,9 +166,77 @@ test('default CLI works outside project directory and resumes without Python', a
   } finally { fs.rmSync(folder, { recursive: true }); }
 });
 
+test('CLI discards unfinished hands only after two confirmations', async () => {
+  const folder = temp(), file = path.join(folder, 'config.json');
+  let store;
+  try {
+    const config = loadConfig(file); config.language = 'en'; saveConfig(file, config);
+    assert.equal((await cli(['--home', folder, '--hands', '1'], 'f\n')).code, 0);
+    assert.equal((await cli(['--home', folder], 'q\n')).code, 0);
+    store = new Store(dbPath(config, file));
+    const original = store.all(), pending = original.find(r => !r.hand.done), completed = original.find(r => r.hand.done);
+    for (const input of ['', '\n', 'yes\n', 'd\n', 'd\nno\n', 'd\n\n']) {
+      const cancelled = await cli(['--home', folder], input);
+      assert.equal(cancelled.code, 1, cancelled.stderr);
+      assert.deepEqual(store.all(), original);
+    }
+    const discarded = await cli(['--home', folder, '--hands', '1'], 'd\nyes\nq\n');
+    assert.equal(discarded.code, 0, discarded.stderr);
+    assert.match(discarded.stdout, /Type yes to confirm/);
+    assert.match(discarded.stdout, /Unfinished game discarded/);
+    assert.throws(() => store.get(pending.hand.id), /手牌不存在/);
+    assert.deepEqual(store.get(completed.hand.id), completed);
+    assert.throws(() => store.discard(completed.hand.id), /只能放弃/);
+    assert.equal(store.all().length, 2);
+    const resumed = await cli(['--home', folder, '--resume'], 'q\n');
+    assert.equal(resumed.code, 0, resumed.stderr);
+    assert.doesNotMatch(resumed.stdout, /Type yes to confirm/);
+    config.language = 'zh'; saveConfig(file, config);
+    const chinese = await cli(['--home', folder, '--hands', '1'], 'd\nyes\nq\n');
+    assert.equal(chinese.code, 0, chinese.stderr);
+    assert.match(chinese.stdout, /输入 yes 确认/);
+    assert.match(chinese.stdout, /已放弃未完成对局/);
+    assert.equal(store.all().length, 2);
+  } finally { store?.close(); fs.rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('CLI language supports English, Chinese defaults, validation and resume', async () => {
+  const folder = temp(), file = path.join(folder, 'config.json');
+  try {
+    const config = loadConfig(file);
+    delete config.language;
+    fs.writeFileSync(file, JSON.stringify(config));
+    assert.equal(loadConfig(file).language, 'zh');
+    config.language = 'fr';
+    assert.throws(() => saveConfig(file, config), /language/);
+    config.language = 'en';
+    config.opponents.practice.name = 'Practice';
+    config.opponents.practice.strategy = 'Balanced heuristic';
+    saveConfig(file, config);
+    const first = await cli(['--home', folder, '--hands', '1'], '\ninvalid\nr 3\nq\n');
+    assert.equal(first.code, 0, first.stderr);
+    for (const text of ['Preflop', 'Board', 'Your cards', 'Available:', 'Enter an action', 'This action is not available', 'Raise total must be an integer', 'Game saved. Resume:']) assert.ok(first.stdout.includes(text), text);
+    assert.doesNotMatch(first.stdout, /\p{Script=Han}/u);
+    const blocked = await cli(['--home', folder]);
+    assert.equal(blocked.code, 1);
+    assert.match(blocked.stderr, /An unfinished game exists/);
+    config.language = 'zh'; saveConfig(file, config);
+    const chinese = await cli(['--home', folder, '--resume'], 'q\n');
+    assert.equal(chinese.code, 0, chinese.stderr);
+    assert.match(chinese.stdout, /对局已保存/);
+    config.language = 'en'; saveConfig(file, config);
+    const resumed = await cli(['--home', folder, '--resume', '--hands', '2'], 'f\nq\n');
+    assert.equal(resumed.code, 0, resumed.stderr);
+    assert.match(resumed.stdout, /Main pot/);
+    assert.match(resumed.stdout, /Your net -0.5 BB · Saved/);
+    assert.match(resumed.stdout, /Enter for next hand/);
+    assert.doesNotMatch(resumed.stdout, /\p{Script=Han}/u);
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+});
+
 test('web serves replay, rejects foreign writes and saves notes/configuration', async () => {
   const folder = temp(), file = path.join(folder, 'config.json'), config = loadConfig(file), store = new Store(dbPath(config, file));
-  config.opponents.deepseek.api_key = 'private-inline-key'; saveConfig(file, config);
+  config.opponents.llm.api_key = 'private-inline-key'; saveConfig(file, config);
   const h = new Hand(); h.act({ action: 'fold' }); store.save(makeRecord(h));
   const server = createServer(store, file); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}`, get = async url => (await fetch(base + url)).json();
@@ -189,14 +255,14 @@ test('web serves replay, rejects foreign writes and saves notes/configuration', 
     const next = structuredClone(bootstrap.config); next.opponents.practice.strategy = '新的说明';
     assert.equal((await fetch(base + '/api/config', { method: 'POST', headers, body: JSON.stringify(next) })).status, 200);
     assert.equal(loadConfig(file).opponents.practice.strategy, '新的说明');
-    assert.equal(loadConfig(file).opponents.deepseek.api_key, 'private-inline-key');
-    next.opponents.deepseek.api_key = 'replacement-key';
+    assert.equal(loadConfig(file).opponents.llm.api_key, 'private-inline-key');
+    next.opponents.llm.api_key = 'replacement-key';
     const replaced = await (await fetch(base + '/api/config', { method: 'POST', headers, body: JSON.stringify(next) })).json();
     assert.ok(!JSON.stringify(replaced).includes('replacement-key'));
-    assert.equal(loadConfig(file).opponents.deepseek.api_key, 'replacement-key');
-    next.opponents.deepseek.api_key = '';
+    assert.equal(loadConfig(file).opponents.llm.api_key, 'replacement-key');
+    next.opponents.llm.api_key = '';
     assert.equal((await fetch(base + '/api/config', { method: 'POST', headers, body: JSON.stringify(next) })).status, 200);
-    assert.equal(loadConfig(file).opponents.deepseek.api_key, '');
+    assert.equal(loadConfig(file).opponents.llm.api_key, '');
     const html = await (await fetch(base + '/')).text(); assert.ok(html.includes('riverhush web') || html.includes('riverhush'));
     assert.ok(!html.includes('python3'));
   } finally { server.closeAllConnections(); server.close(); await once(server, 'close'); store.close(); fs.rmSync(folder, { recursive: true }); }
@@ -228,9 +294,8 @@ test('riverhush web launches from any directory and repeated launch reuses the s
   } finally { child.kill('SIGTERM'); await once(child, 'close'); fs.rmSync(folder, { recursive: true }); }
 });
 
-test('API credentials use environment then inline key then file, without entering model prompts', async () => {
-  const folder=temp(), keyFile=path.join(folder,'key'), seen=[];
-  fs.writeFileSync(keyFile,'file-test-key');
+test('API credentials use environment then inline key, without entering model prompts', async () => {
+  const seen=[];
   const envName='RIVERHUSH_TEST_KEY_'+process.pid;
   const server=http.createServer(async(req,res)=>{
     let body='';for await(const chunk of req)body+=chunk;
@@ -240,14 +305,14 @@ test('API credentials use environment then inline key then file, without enterin
   });
   server.listen(0,'127.0.0.1');await once(server,'listening');
   try {
-    const profile={...DEFAULT_CONFIG.opponents.llm,base_url:`http://127.0.0.1:${server.address().port}`,api_key:' inline-test-key ',api_key_env:envName,api_key_file:keyFile};
+    const profile={...DEFAULT_CONFIG.opponents.llm,base_url:`http://127.0.0.1:${server.address().port}`,api_key:' inline-test-key ',api_key_env:envName};
     const hand=new Hand();hand.act({action:'call'});
     process.env[envName]='environment-test-key';assert.equal((await choose(hand,profile)).source,'llm');
     delete process.env[envName];assert.equal((await choose(hand,profile)).source,'llm');
-    profile.api_key='';assert.equal((await choose(hand,profile)).source,'llm');
-    assert.deepEqual(seen.map(x=>x.authorization),['Bearer environment-test-key','Bearer inline-test-key','Bearer file-test-key']);
+    profile.api_key='';assert.equal((await choose(hand,profile)).source,'fallback');
+    assert.deepEqual(seen.map(x=>x.authorization),['Bearer environment-test-key','Bearer inline-test-key']);
     assert.ok(seen.every(x=>!x.body.includes('test-key')));
-  } finally {delete process.env[envName];server.closeAllConnections();server.close();await once(server,'close');fs.rmSync(folder,{recursive:true});}
+  } finally {delete process.env[envName];server.closeAllConnections();server.close();await once(server,'close');}
 });
 
 test('web plays, persists and resumes real hands with hidden cards, legal actions and shared CLI locking', async () => {
@@ -382,31 +447,118 @@ test('multiplayer web and CLI persist table size, continue after hero folds and 
   const home = temp(), file = path.join(home, 'config.json'), config = loadConfig(file), seen = [];
   const model = http.createServer(async (req, res) => {
     const chunks=[]; for await (const c of req) chunks.push(c);
-    const body=JSON.parse(Buffer.concat(chunks)), view=JSON.parse(body.messages[1].content); seen.push(view);
+    const body=JSON.parse(Buffer.concat(chunks)), view=JSON.parse(body.messages[1].content); seen.push({...view,system:body.messages[0].content,model:body.model,authorization:req.headers.authorization,url:req.url});
     assert.match(body.messages[0].content, /6-player/); assert.equal(view.hole.length,2); assert.equal('deck' in view,false);
     res.end(JSON.stringify({ choices:[{message:{content:JSON.stringify({action:view.legal.call?'call':'check',reason:'test seat '+view.player})}}] }));
   });
   await new Promise(resolve=>model.listen(0,'127.0.0.1',resolve));
-  config.players=6; config.opponents.multi={name:'多人测试',provider:'openai-compatible',strategy:'平衡',model:'test',base_url:`http://127.0.0.1:${model.address().port}`,api_key_env:'',parameters:{},timeout_seconds:5};
+  config.players=6; config.player_types=['human','glm','claude','multi','glm','random'];
+  const endpoint=`http://127.0.0.1:${model.address().port}`;
+  const common={provider:'openai-compatible',api_key_env:'',parameters:{},timeout_seconds:5};
+  config.opponents={multi:{...common,name:'多人测试',strategy:'平衡',model:'multi-model',base_url:endpoint+'/multi',api_key:'multi-test-key'},
+    glm:{...common,name:'GLM 对手',strategy:strategyPresets.tag[1],model:'glm-model',base_url:endpoint+'/glm',api_key:'glm-test-key'},
+    claude:{...common,name:'Claude 对手',strategy:strategyPresets.lag[1],model:'claude-model',base_url:endpoint+'/claude',api_key:'claude-test-key'}};
+  config.default_opponent='multi';
   saveConfig(file,config);const store=new Store(dbPath(config,file)), server=createServer(store,file);
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const base=`http://127.0.0.1:${server.address().port}`, bootstrap=await (await fetch(base+'/api/bootstrap')).json();
   const post=async(cmd,body)=>fetch(base+'/api/play/'+cmd,{method:'POST',headers:{'Content-Type':'application/json','X-Poker-Token':bootstrap.token},body:JSON.stringify(body)});
   try {
     for(const players of [1,10,2.5,'6',null]) assert.equal((await post('start',{previous_id:null,opponent:'multi',players})).status,400);
+    for(const player_types of [null,[],['gto'],['human','constructor'],['human','human']]) assert.equal((await post('start',{previous_id:null,opponent:'multi',player_types})).status,400);
     let response=await post('start',{previous_id:null,opponent:'multi'});assert.equal(response.status,200);
     let state=await response.json();assert.equal(state.record.hand.stacks.length,6);assert.equal(state.record.hand.snapshots.at(-1).actor,0);
     assert.deepEqual(seen.map(v=>v.player),[3,4,5]);assert.ok(state.record.hand.actions.every(a=>a.reason==='对局结束后可见'));
     assert.ok(state.record.hand.hole.slice(1).every(h=>h.join()==='??,??'));
+    const initialSeats=structuredClone(state.record.seats);config.player_types='random';saveConfig(file,config);
     response=await post('action',{id:state.record.hand.id,version:state.record.hand.actions.length,action:'fold'});
     state=await response.json(); assert.equal(state.record.hand.done,true);assert.ok(state.record.hand.actions.length>10);
     assert.deepEqual([...new Set(seen.map(v=>v.player))].sort(),[1,2,3,4,5]);
+    assert.deepEqual(state.record.seats,initialSeats);
+    seen.forEach(v=>{const seat=initialSeats[v.player];assert.ok(v.system.endsWith(seat.strategy));assert.equal(v.model,seat.model);
+      assert.equal(v.authorization,'Bearer '+seat.opponent+'-test-key');assert.equal(v.url,'/'+seat.opponent+'/chat/completions');});
+    assert.ok(!JSON.stringify(state.record).includes('-test-key'));
     const recorded=store.get(state.record.hand.id).hand;
     seen.forEach(v=>assert.deepEqual(v.hole,recorded.hole[v.player]));
     const before=review(recorded,0), changed=structuredClone(recorded); changed.folded.fill(true);
     assert.deepEqual(review(changed,0),before);
+    config.opponents.practice=DEFAULT_CONFIG.opponents.practice;config.player_types=['human',...Array(8).fill('practice')];saveConfig(file,config);
     const run=await cli(['--home',home,'--players','9','--opponent','practice','--hands','1'],'q\n',os.tmpdir());assert.equal(run.code,0);assert.match(run.stdout,/9 人无限注/);
     const pending=store.all().find(r=>!r.hand.done);assert.equal(pending.hand.stacks.length,9);
-    const resumed=await cli(['--home',home,'--resume','--hands','1'],'q\n',os.tmpdir());assert.equal(resumed.code,0);assert.match(resumed.stdout,/9 人无限注/);
+    const resumed=await cli(['--home',home,'--resume','--hands','1'],'q\n',os.tmpdir());assert.equal(resumed.code,0);assert.match(resumed.stdout,/9 人无限注/);assert.deepEqual(store.get(pending.hand.id).seats,pending.seats);
   } finally { await new Promise(resolve=>server.close(resolve));await new Promise(resolve=>model.close(resolve));store.close();fs.rmSync(home,{recursive:true,force:true}); }
+});
+
+test('seat types resolve once, validate config, preserve custom strategies and affect offline play', async () => {
+  const profile={...DEFAULT_CONFIG.opponents.practice,strategy:'自定义打法',api_key:'never-record-me'};
+  const opponents={practice:profile,glm:{...DEFAULT_CONFIG.opponents.llm,name:'GLM',model:'glm-model',strategy:strategyPresets.tag[1],api_key:'glm-key'},
+    claude:{...DEFAULT_CONFIG.opponents.llm,name:'Claude',model:'claude-model',strategy:strategyPresets.lag[1],api_key:'claude-key'}};
+  const types=['human','practice','glm','claude','random','profile'];
+  const seats=seatStrategies(opponents,'practice',types,6,()=>0.999);
+  assert.deepEqual(seats.map(s=>s.opponent),[undefined,'practice','glm','claude','claude','practice']);
+  assert.equal(seats[4].requested_type,'random');assert.equal(seatStrategies(opponents,'practice',['human'],9,()=>0)[8].strategy,'自定义打法');
+  assert.ok(seatStrategies(opponents,'practice','random',6,()=>0).slice(1).every(s=>s.opponent==='practice'));
+  for(const bad of ['gto',[],['human','wat'],['human',null],['human','human'],Array(10).fill('human')]) assert.throws(()=>validatePlayerTypes(bad,opponents));
+  const h=new Hand({players:6}), record=recordFor(h,profile,'practice','test',false,types,()=>0,opponents);
+  assert.ok(!JSON.stringify(record).includes('never-record-me'));assert.ok(!JSON.stringify(record).includes('api_key'));
+  const restored=structuredClone(record);assert.equal(seatProfile(restored,opponents,2).strategy,strategyPresets.tag[1]);
+  opponents.glm.model='new-model';opponents.glm.strategy='新的策略';opponents.glm.api_key='rotated-key';
+  const resumed=seatProfile(restored,opponents,2);assert.equal(resumed.model,'glm-model');assert.equal(resumed.strategy,strategyPresets.tag[1]);assert.equal(resumed.api_key,'rotated-key');
+  delete restored.seats;assert.equal(seatProfile(restored,opponents,2).strategy,profile.strategy);
+  // Old per-strategy records still use their original model and resolved strategy.
+  restored.seats=[{type:'human'}, {type:'tag',label:'紧凶 TAG',strategy:strategyPresets.tag[1]}];
+  assert.equal(seatProfile(restored,opponents,1).strategy,strategyPresets.tag[1]);
+  delete opponents.glm;assert.throws(()=>seatProfile(record,opponents,2),/已被移除/);
+  const view=new Hand().view(0);view.street='river';view.board=['2s','5d','8h','Jc','Ks'];view.hole=['3d','4h'];view.history=[{player:1,action:'raise'}];
+  const nit=baseline(view,{type:'nit',random:rng(92),samples:80}), maniac=baseline(view,{type:'maniac',random:rng(92),samples:80});
+  assert.equal(nit.action,'fold');assert.notEqual(maniac.action,'fold');
+  for(const type of Object.keys(strategyPresets)) {
+    const hand=new Hand({players:6});let n=0;
+    while(!hand.done){hand.act(baseline(hand.view(hand.actor),{type,random:rng(++n),samples:5}));assert.ok(n<150);}
+    assert.equal(hand.result.net.reduce((a,b)=>a+b,0),0);
+  }
+});
+
+test('CLI suppresses only the SQLite experimental notice and restores warning handling', async () => {
+  const script = `const before=process.emitWarning; process.argv=['node','riverhush','--help']; await import(${JSON.stringify(new URL('../bin/riverhush.js', import.meta.url).href)}); if(process.emitWarning!==before)throw Error('warning handler not restored'); process.emitWarning('Other experimental warning must remain visible','ExperimentalWarning');`;
+  const child=spawn(process.execPath,['--input-type=module','--eval',script],{cwd:os.tmpdir(),signal:AbortSignal.timeout(10000)});
+  let stderr='';child.stderr.on('data',c=>stderr+=c);child.stdout.resume();
+  const [code]=await once(child,'close');assert.equal(code,0);
+  assert.doesNotMatch(stderr,/SQLite is an experimental feature/);
+  assert.match(stderr,/Other experimental warning must remain visible/);
+});
+
+test('custom blinds and starting funds persist with paused hands across database restart', async () => {
+  const folder=temp(), file=path.join(folder,'config.json'), config=loadConfig(file);
+  assert.deepEqual([config.small_blind,config.big_blind,config.stack_bb*config.big_blind],[10,20,2500]);
+  let store=new Store(dbPath(config,file)), server, base, headers;
+  async function open(){
+    server=createServer(store,file);server.listen(0,'127.0.0.1');await once(server,'listening');
+    base=`http://127.0.0.1:${server.address().port}`;
+    headers={'Content-Type':'application/json','X-Poker-Token':(await (await fetch(base+'/api/bootstrap')).json()).token};
+  }
+  async function close(){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));store.close();}
+  const post=async(cmd,body)=>{const res=await fetch(base+'/api/play/'+cmd,{method:'POST',headers,body:JSON.stringify(body)});return {status:res.status,...await res.json()};};
+  await open();
+  try {
+    const setup={opponent:'practice',previous_id:null,small_blind:15,big_blind:30,starting_stack:2501};
+    for(const bad of [{small_blind:0},{small_blind:30},{big_blind:1},{starting_stack:29},{starting_stack:2.5},{starting_stack:'2500'},{small_blind:null},{starting_stack:20000001}]){
+      assert.equal((await post('start',{...setup,...bad})).status,400);
+      assert.equal(store.all().length,0);
+    }
+    let state=await post('start',setup);assert.equal(state.status,200);
+    assert.deepEqual([state.record.hand.sb,state.record.hand.bb,...state.record.hand.starting],[15,30,2501,2501]);
+    const id=state.record.hand.id, version=state.record.hand.actions.length, before=store.get(id).hand;
+    store.annotate(id,'暂存测试',true);
+    assert.equal((await post('save',{id,version:version+1})).status,400);
+    state=await post('save',{id,version});assert.equal(state.record.paused,true);
+    assert.deepEqual(store.get(id).hand,before);
+    assert.equal((await post('action',{id,version,action:'fold'})).status,400);
+    await close();store=new Store(dbPath(config,file));await open();
+    state=await (await fetch(base+'/api/play')).json();assert.equal(state.record.paused,true);
+    assert.deepEqual(store.get(id).hand,before);assert.equal(state.record.hand.deck,undefined);
+    state=await post('resume',{id,version});assert.equal(state.status,200);assert.equal(state.record.paused,false);
+    assert.deepEqual(store.get(id).hand,before);assert.equal(state.record.note,'暂存测试');assert.equal(state.record.bookmarked,true);
+    state=await post('action',{id,version,action:'fold'});assert.equal(state.record.hand.done,true);
+  } finally {await close();fs.rmSync(folder,{recursive:true});}
 });

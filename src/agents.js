@@ -3,14 +3,8 @@ import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
 import { DECK, RANKS, compare, rankHand, secureRandom } from './engine.js';
+import { strategyPresets } from './strategies.js';
 
-export function readKey(path) {
-  const text = fs.readFileSync(path, 'utf8').trim();
-  if (!/[\r\n]/.test(text)) return text;
-  const keys = text.match(/\bsk-[A-Za-z0-9_-]{16,}\b/g) || [];
-  if (keys.length !== 1) throw Error('密钥文件包含多行内容，无法识别唯一密钥');
-  return keys[0];
-}
 export function equity(hole, board, samples = 500, random = secureRandom, opponents = 1) {
   const remaining = DECK.filter(c => !hole.includes(c) && !board.includes(c));
   let wins = 0;
@@ -31,24 +25,41 @@ export function openingMix(hole) {
   const fold = Math.max(0, (0.6 - strength) * 0.9);
   return { raise, call: 1 - raise - fold, fold };
 }
-export function baseline(view, { random = secureRandom, samples = 240 } = {}) {
+export function baseline(view, { random = secureRandom, samples = 240, type = 'profile' } = {}) {
   const { legal, player: p } = view, call = legal.call;
   // ponytail: uniform opponent range, replace with range-weighted sampling or a solver when strategy quality warrants it.
   const eq = equity(view.hole, view.board, samples, random, view.stacks.filter((_, i) => i !== p && !view.folded?.[i]).length);
   const uncallable = Math.max(0, Math.max(...view.bets) - view.bets[p] - view.stacks[p]);
   const pot = view.total ? view.total.reduce((n, v) => n + Math.min(v, view.total[p] + call), 0) : view.pot - uncallable, odds = call ? call / (pot + call) : 0, roll = random();
+  // ponytail: approximate offline styles; LLM seats use the full strategy prompt instead.
+  const styles = {
+    tag: [0.12, 0.04, 0.64, 0.7], lag: [0.02, 0.26, 0.50, 0.8],
+    calling_station: [-0.20, 0, 0.85, 0.5], nit: [0.23, 0, 0.80, 0.7],
+    maniac: [-0.25, 0.65, 0.35, 1.25], short_stack: [0.10, 0.08, 0.64, 0.67],
+    weak_spot: [view.street === 'preflop' ? -0.15 : 0.12, view.street === 'river' ? 0 : 0.05, 0.75, 0.67],
+  };
+  let [margin, bluff, value, sizing] = styles[type] || [0.07, 0.13, 0.68, 0.67];
+  if (type === 'exploitative') {
+    const history = view.history.filter(a => a.player !== p);
+    if (history.length >= 4) {
+      if (history.filter(a => a.action === 'fold').length / history.length > 0.5) bluff = 0.30;
+      else if (history.filter(a => a.action === 'call').length / history.length > 0.5) { bluff = 0.02; value = 0.55; }
+    }
+  }
+  const standard = ['profile', 'gto', 'human'].includes(type);
   let action = call ? 'call' : 'check';
-  if (view.stacks.length === 2 && view.street === 'preflop' && !view.history.length && p === view.button) {
+  if (standard && view.stacks.length === 2 && view.street === 'preflop' && !view.history.length && p === view.button) {
     const mix = openingMix(view.hole);
     action = roll < mix.raise ? 'raise' : roll > 1 - mix.fold ? 'fold' : 'call';
-  } else if (call && eq < odds + 0.07 && roll > 0.1) action = 'fold';
-  else if (legal.actions.includes('raise') && (eq > 0.68 || (eq < 0.42 && roll < 0.13))) action = 'raise';
-  else if (!call && legal.actions.includes('raise') && eq > 0.53 && roll < 0.45) action = 'raise';
+  } else if (call && eq < odds + margin && roll > 0.1) action = 'fold';
+  else if (legal.actions.includes('raise') && (eq > value || (eq < 0.42 && roll < bluff))) action = 'raise';
+  else if (!call && legal.actions.includes('raise') && eq > (standard ? 0.53 : value) && roll < 0.45) action = 'raise';
   if (!legal.actions.includes(action)) action = call ? 'call' : 'check';
-  const amount = action === 'raise' ? Math.min(legal.raise_max, Math.max(legal.raise_min,
-    view.bets[p] + call + Math.max(view.big_blind, Math.round((pot + call) * 0.67)))) : null;
+  let amount = action === 'raise' ? Math.min(legal.raise_max, Math.max(legal.raise_min,
+    view.bets[p] + call + Math.max(view.big_blind, Math.round((pot + call) * sizing)))) : null;
+  if (type === 'short_stack' && action === 'raise' && view.stacks[p] + view.bets[p] <= 20 * view.big_blind) amount = legal.raise_max;
   return { action, amount, source: 'baseline', equity: eq,
-    reason: `均匀随机范围权益约 ${(eq * 100).toFixed(0)}%；跟注所需权益 ${(odds * 100).toFixed(0)}%。采用平衡启发式混合动作，非 GTO 解算。` };
+    reason: `均匀随机范围权益约 ${(eq * 100).toFixed(0)}%；跟注所需权益 ${(odds * 100).toFixed(0)}%。采用${standard ? '平衡' : strategyPresets[type]?.[0] || '平衡'}启发式混合动作，非 GTO 解算。` };
 }
 
 const ca = [...tls.getCACertificates('default')];
@@ -81,13 +92,12 @@ export function chatRequest(url, body, key, seconds) {
 }
 export async function choose(hand, profile) {
   const view = hand.view(hand.actor);
-  if (profile.provider === 'baseline') return baseline(view);
+  if (profile.provider === 'baseline') return baseline(view, { type: profile.type || 'profile' });
   const started = Date.now();
   try {
     let key = (process.env[profile.api_key_env] || '').trim();
     if (!key) key = (profile.api_key || '').trim();
-    if (!key && profile.api_key_file) key = readKey(profile.api_key_file);
-    if ((profile.api_key_env || profile.api_key_file) && !key) throw Error('未配置 API Key');
+    if (profile.api_key_env && !key) throw Error('未配置 API Key');
     const system = `You play ${view.players}-player no-limit Texas Hold'em at seat ${view.player}. Seat 0 is human; every other seat is an independent opponent, never a teammate. Adapt to table size, position, folded players, all-ins and side pots. Use only the supplied visible state. ` +
       `All amounts are integer chips. A raise amount is the TOTAL street contribution, not the increment. ` +
       `Choose ONLY a legal action. Return one JSON object: {"action":"fold|check|call|raise","amount":null,"reason":"简短的中文决策摘要"}. ` +
@@ -102,9 +112,9 @@ export async function choose(hand, profile) {
     return { action: decision.action, amount: decision.amount ?? null, source: 'llm', reason: (decision.reason || '').slice(0, 1000),
       model: profile.model, latency_ms: Date.now() - started };
   } catch (e) {
-    const error = /^模型接口 HTTP \d+$/.test(e.message) ? e.message : e.code === 'ENOENT' ? '找不到密钥文件，请检查 api_key_file' :
+    const error = /^模型接口 HTTP \d+$/.test(e.message) ? e.message :
       e.message === '未配置 API Key' ? e.message : '模型超时、连接或响应校验失败';
-    return { ...baseline(view), source: 'fallback', error, latency_ms: Date.now() - started };
+    return { ...baseline(view, { type: profile.type || 'profile' }), source: 'fallback', error, latency_ms: Date.now() - started };
   }
 }
 export function review(hand, step) {

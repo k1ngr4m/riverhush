@@ -344,3 +344,8 @@ dialog code { display: block; background: #101a13; border: 1px solid var(--line)
 @media(max-width:650px){.opponents-grid{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px 12px 0;gap:8px}.table-scene.multiplayer{height:370px}}
 
 .pot-results{padding:0 22px;color:#98d6b2;font-size:13px;line-height:1.8;overflow-wrap:anywhere}
+
+.seat-types-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.seat-types-heading h3{font-size:13px;margin:12px 0}.seat-type-row{display:grid!important;grid-template-columns:38px minmax(0,1fr);align-items:center;gap:8px;margin:8px 0!important}.seat-type-row select{margin:0!important;min-width:0}.seat-type-label{color:#98d6b2;font-size:11px;line-height:1.5;margin:-3px 0 8px;overflow-wrap:anywhere}
+
+.play-setup > input { width: 100%; margin-bottom: 14px; padding: 11px; font-size: 13px }
+#play-save { width: 100%; margin-bottom: 15px }

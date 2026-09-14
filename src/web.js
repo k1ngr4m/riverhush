@@ -6,6 +6,8 @@ import { openingMix, review, choose } from './agents.js';
 import { RANKS, Hand, publicRecord, recordFor } from './engine.js';
 import { ROOT, loadConfig, saveConfig, profileFor, acquireLock } from './storage.js';
 
+import { strategyPresets, seatProfile } from './strategies.js';
+
 const HIDDEN_KEY = '••••••••';
 export function publicConfig(config) {
   const result = structuredClone(config);
@@ -42,15 +44,24 @@ export function createServer(store, configFile) {
         profile = profileFor(config, body.opponent, configFile);
         const players = body.players === undefined ? config.players : body.players;
         if (!Number.isInteger(players) || players < 2 || players > 9) throw Error('人数须为 2–9 的整数');
-        hand = new Hand({ players, stack: config.stack_bb * config.big_blind, smallBlind: config.small_blind, bigBlind: config.big_blind, button: record ? (record.hand.button + 1) % players : 0 });
-        record = recordFor(hand, profile, body.opponent, randomUUID());
+        const smallBlind = body.small_blind === undefined ? config.small_blind : body.small_blind;
+        const bigBlind = body.big_blind === undefined ? config.big_blind : body.big_blind;
+        const stack = body.starting_stack === undefined ? config.stack_bb * config.big_blind : body.starting_stack;
+        for (const [value, max] of [[smallBlind, 10000], [bigBlind, 20000], [stack, 20000000]]) {
+          if (!Number.isSafeInteger(value) || value < 1 || value > max) throw Error(`筹码须为 1–${max} 的整数`);
+        }
+        hand = new Hand({ players, stack, smallBlind, bigBlind, button: record ? (record.hand.button + 1) % players : 0 });
+        record = recordFor(hand, profile, body.opponent, randomUUID(), false, body.player_types === undefined ? config.player_types : body.player_types, undefined, config.opponents);
       } else {
         if (!record || record.hand.done || body.id !== record.hand.id || body.version !== record.hand.actions.length) throw Error('牌局已更新，请刷新后再操作');
+        if (command === 'save') {
+          record.paused = true; store.save(record);
+          return { record: publicRecord(store.get(record.hand.id)), busy: false };
+        }
+        if (command === 'action' && record.paused) throw Error('对局已暂存，请先继续当前对局');
+        record.paused = false;
         hand = Hand.restore(record.hand);
-        profile = profileFor(config, record.opponent, configFile);
-        if (profile.provider !== record.provider) throw Error('对手类型已更改，请恢复原配置后继续');
-        Object.assign(profile, { name: record.opponent_name, strategy: record.strategy });
-        if (record.provider !== 'baseline') profile.model = record.model;
+        hand.stacks.forEach((_, p) => { if (p && !hand.folded[p]) seatProfile(record, config.opponents, p); });
         if (command === 'action') {
           if (hand.actor !== 0) throw Error('请等待对手行动');
           hand.act({ action: body.action, amount: body.amount ?? null });
@@ -58,7 +69,7 @@ export function createServer(store, configFile) {
       }
       record.hand = hand.dump(); store.save(record);
       while (!hand.done && hand.actor !== 0) {
-        hand.act(await choose(hand, profile));
+        hand.act(await choose(hand, seatProfile(record, config.opponents, hand.actor)));
         record.hand = hand.dump(); store.save(record);
       }
       return { record: publicRecord(store.get(hand.id)), busy: false };
@@ -81,7 +92,7 @@ export function createServer(store, configFile) {
         if (Object.hasOwn(staticFiles, url.pathname)) {
           const [name, mime] = staticFiles[url.pathname]; send(200, fs.readFileSync(path.join(ROOT, 'web', name)), mime + '; charset=utf-8');
         } else if (url.pathname === '/api/identity') send(200, { app: 'riverhush', configFile });
-        else if (url.pathname === '/api/bootstrap') send(200, { token, config: publicConfig(loadConfig(configFile)), hands: summaries(store) });
+        else if (url.pathname === '/api/bootstrap') send(200, { token, strategies: strategyPresets, config: publicConfig(loadConfig(configFile)), hands: summaries(store) });
         else if (url.pathname === '/api/hands') send(200, summaries(store));
         else if (url.pathname === '/api/play') send(200, playState());
         else if (url.pathname === '/api/hand') send(200, publicRecord(store.get(query.get('id'))));
@@ -101,7 +112,7 @@ export function createServer(store, configFile) {
         let body;
         try { body = JSON.parse(Buffer.concat(chunks).toString()); } catch { throw Error('请求不是有效 JSON'); }
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw Error('请求格式无效');
-        if (['/api/play/start', '/api/play/action', '/api/play/resume'].includes(url.pathname)) {
+        if (['/api/play/start', '/api/play/action', '/api/play/resume', '/api/play/save'].includes(url.pathname)) {
           send(200, await play(url.pathname.split('/').at(-1), body)); return;
         } else if (url.pathname === '/api/note') store.annotate(body.id, body.note, body.bookmarked);
         else if (url.pathname === '/api/config') {

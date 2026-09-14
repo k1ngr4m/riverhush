@@ -1,4 +1,5 @@
 import { randomInt, randomUUID } from 'node:crypto';
+import { seatStrategies } from './strategies.js';
 
 export const RANKS = '23456789TJQKA';
 export const DECK = [...RANKS].flatMap(r => [...'shdc'].map(s => r + s));
@@ -169,7 +170,7 @@ export function publicRecord(record) {
   }
   return result;
 }
-export function recordFor(hand, profile, key, session, demo = false) {
+export function recordFor(hand, profile, key, session, demo = false, playerTypes = ['human'], random = secureRandom, opponents = { [key]: profile }) {
   return { hand: hand.dump(), session, opponent: key, opponent_name: profile.name, provider: profile.provider,
-    model: profile.model || 'baseline', strategy: profile.strategy, demo };
+    model: profile.model || 'baseline', strategy: profile.strategy, demo, seats: seatStrategies(opponents, key, playerTypes, hand.stacks.length, random) };
 }

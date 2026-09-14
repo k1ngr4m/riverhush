@@ -6,17 +6,7 @@ const streetName = {preflop:'翻前',flop:'翻牌',turn:'转牌',river:'河牌'}
 const actionName = {fold:'弃牌',check:'过牌',call:'跟注',raise:'加注'};
 const suitName = {s:'spades',h:'hearts',d:'diamonds',c:'clubs'};
 const suits = {s:'♠',h:'♥',d:'♦',c:'♣'};
-const strategyPresets = {
-  gto: ['偏 GTO · 平衡型', '偏 GTO 的平衡策略：以位置、有效筹码、底池赔率、范围优势和阻断牌决策，保护过牌范围，混合价值下注与合理诈唬，不因单手输赢偏离策略。不要宣称拥有求解器结果。', '练习平衡打法；这是策略提示，不是精确 GTO 解算。'],
-  tag: ['紧凶 TAG', '采用紧凶 TAG 打法：翻前选择较强且有可玩性的起手牌，重视位置，减少边缘牌跟入；入池后倾向主动加注。翻后以价值下注为主，结合范围优势和阻断牌选择性诈唬；面对强烈反击能够弃掉边缘牌，不无条件打光筹码。', '练习偷盲、位置优势，以及应对较强的入池范围。'],
-  lag: ['松凶 LAG', '采用松凶 LAG 打法：在位置有利时扩大入池和再加注范围，主动争夺底池。翻后根据牌面、范围优势和阻断牌施压，增加合理半诈唬和多街诈唬，同时保护过牌范围；面对明显不利的范围与赔率仍可弃牌，不盲目每街下注。', '练习抓诈唬、抵抗压力和保护过牌范围。'],
-  calling_station: ['跟注站', '采用松被动的跟注站打法：翻前较宽跟注，较少再加注。翻后持对子和听牌时偏向跟注，不轻易被小到中等下注赶走，很少主动诈唬；强牌可以价值下注。保持爱跟注的倾向，但面对极差赔率或明显过大的全押仍可弃牌。', '练习薄价值下注，并减少对不爱弃牌对手的诈唬。'],
-  nit: ['极紧型 Nit', '采用极紧型 Nit 打法：翻前只用较强起手牌进入底池，弱牌和边缘牌经常直接弃牌。翻后没有强成手或强听牌时偏向保守，面对持续压力容易放弃；强牌时大胆价值下注，再加注范围明显偏强，诈唬很少。', '练习偷盲，并识别极紧玩家突然反击的含义。'],
-  maniac: ['疯狂型 Maniac', '采用疯狂型 Maniac 打法：翻前范围很宽，频繁大额加注和再加注；翻后积极使用大额下注、超池下注与全押，诈唬明显多于平衡策略，制造持续压力。不要每次都选择同一动作，也要用强牌打价值；遵守当前合法动作与筹码限制。', '练习耐心抓诈唬、价值诱导和高波动局面的判断。'],
-  exploitative: ['剥削型', '采用剥削型打法：根据提供的公开行动历史和明确提供的玩家统计调整。若证据显示对手过度弃牌，增加偷池和诈唬；过度跟注则减少诈唬、扩大价值下注；过度激进则加强诱导和抓诈唬。没有充分证据时回到偏 GTO 的平衡策略，单次动作不视为稳定习惯，不虚构跨手记录或统计。', '目前只提供本手公开历史，没有跨手习惯统计；证据不足时保持平衡。'],
-  short_stack: ['短筹码型', '采用重视有效筹码的短码策略：有效筹码较浅时减少被动跟入和需要深筹码兑现的投机牌，优先考虑开池加注、再加注全押及合理的全押跟注范围；结合位置、底池赔率和弃牌率决策。筹码较深时恢复常规平衡打法，不把深码当短码盲目推弃；只依据当前真实筹码行动。', '建议在高级完整配置中将 stack_bb 设为 20 左右；选择预设不会改变牌桌筹码。'],
-  weak_spot: ['特定弱点型', '模拟具有固定可识别弱点的对手：翻前跟注范围过宽，较少再加注；翻后持弱对子容易跟小注，但面对大额多街压力会放弃。河牌主动大额下注和加注明显偏价值，几乎不进行纯诈唬。保持这些倾向供训练识别，不在决策摘要以外主动揭示手牌，也不因一手输赢改变预设弱点。', '默认弱点：翻前跟太宽、河牌很少诈唬；可编辑下方文字换成其他漏洞。'],
-};
+let strategyPresets = {}, draftPlayerTypes = null;
 let hands = [], config = {}, token = '', current = null, step = 0, source = 'real', timer = null, page = 'play';
 let selectVersion = 0, analysisVersion = 0, rangeData = [], noteDirty = false;
 let editingModel = null, settingsDirty = false, settingsSaving = false;
@@ -26,6 +16,19 @@ const signed = (n) => (n > 0 ? '+' : '') + num(n);
 const pct = (n) => (n * 100).toFixed(1) + '%';
 const cardHTML = (c, mini=false) => c === '??' ? '<span class="card back" aria-label="隐藏手牌">r.</span>' : `<span class="${mini?'mini-card':'card'} ${suitName[c[1]]}" aria-label="${escape(c[0])}${suits[c[1]]}">${escape(c[0])}${mini ? suits[c[1]] : `<span class="suit">${suits[c[1]]}</span>`}</span>`;
 const position = (p, button, n=2) => { const d=(p-button+n)%n; return n===2?(d===0?'BTN / SB':'BB'):d===0?'BTN':d===1?'SB':d===2?'BB':d===n-1?'CO':d===n-2?'HJ':d===n-3?'LJ':d===3?'UTG':'UTG+'+(d-3); };
+const seatTypeLabel = (record,p) => record?.seats?.[p]?.label || record?.opponent_name || '默认对手';
+function renderPlayerTypes(count,active,waiting){
+  const defaults=config.player_types||['human'];
+  if(draftPlayerTypes===null)draftPlayerTypes=defaults==='random'?['human',...Array(8).fill('random')]:[...defaults];
+  const types=active?live.seats?.map(s=>s.opponent?s.requested_type||s.opponent:'profile')||['human']:draftPlayerTypes;
+  const options=[['profile','使用默认对手'],['random','随机已配置对手'],...Object.entries(config.opponents||{}).map(([id,p])=>[id,p.name+' · '+id])];
+  $('#play-player-types').innerHTML='<p class="fine">座位 1 · 你（真人）</p>'+Array.from({length:count-1},(_,i)=>{
+    const p=i+1,value=types[p]||'profile';
+    return `<label class="seat-type-row" for="play-type-${p}"><span>AI ${p}</span><select id="play-type-${p}" data-seat="${p}" ${active||waiting?'disabled':''}>${options.map(([id,label])=>`<option value="${escape(id)}" ${id===value?'selected':''}>${escape(label)}</option>`).join('')}</select></label>`;
+  }).join('');
+  $('#play-random-types').disabled=Boolean(active)||waiting;
+}
+const tableOpponents = record => record?.seats?.some(s=>s.opponent)?[...new Set(record.seats.slice(1).map(s=>s.label))].join(' / '):record?.opponent_name||'';
 const seatName = p => p===0?'你':'AI '+p;
 const potResults = h => (h.result?.pots||[]).map((p,i)=>`${i?'边池 '+i:'主池'} ${num(p.amount/h.bb)} BB → ${p.winners.map(seatName).join('、')}`).join(' · ');
 function renderOpponents(prefix,h,s,reveal){
@@ -33,7 +36,7 @@ function renderOpponents(prefix,h,s,reveal){
   roster.hidden=!multi;$(prefix?'#play-table':'#replay-table').className='table-scene'+(multi?' multiplayer':'');
   if(!multi)return;
   const folded=s.folded||h.stacks.map((_,p)=>h.actions.slice(0,s.action_count).some(a=>a.player===p&&a.action==='fold'));
-  roster.innerHTML=h.hole.slice(1).map((hole,i)=>{const p=i+1;return `<div class="opponent-seat ${s.actor===p?'acting':''} ${folded[p]?'folded':''}"><div class="seat-meta"><b>AI ${p}</b><span class="position">${position(p,h.button,h.stacks.length)}</span></div><div class="cards">${(reveal?hole:['??','??']).map(c=>cardHTML(c)).join('')}</div><div class="stack">${num(s.stacks[p]/h.bb)} BB</div><small>${folded[p]?'已弃牌':s.done?'已结束':s.stacks[p]===0?'ALL-IN':s.actor===p?'正在行动':'本轮 '+num(s.bets[p]/h.bb)+' BB'}</small></div>`;}).join('');
+  roster.innerHTML=h.hole.slice(1).map((hole,i)=>{const p=i+1;return `<div class="opponent-seat ${s.actor===p?'acting':''} ${folded[p]?'folded':''}"><div class="seat-meta"><b>AI ${p}</b><span class="position">${position(p,h.button,h.stacks.length)}</span></div><div class="seat-type-label">${escape(seatTypeLabel(prefix?live:current,p))}</div><div class="cards">${(reveal?hole:['??','??']).map(c=>cardHTML(c)).join('')}</div><div class="stack">${num(s.stacks[p]/h.bb)} BB</div><small>${folded[p]?'已弃牌':s.done?'已结束':s.stacks[p]===0?'ALL-IN':s.actor===p?'正在行动':'本轮 '+num(s.bets[p]/h.bb)+' BB'}</small></div>`;}).join('');
 }
 function error(message) { $('#error').textContent = message; $('#error').hidden = !message; }
 async function api(url, body) {
@@ -51,13 +54,19 @@ function renderPlay(){
   $('#play-opponent').disabled=Boolean(active)||waiting;
   const count=active?h.stacks.length:Number($('#play-players').value||config.players||2);
   $('#play-players').value=count;$('#play-players').disabled=Boolean(active)||waiting;
+  for(const [id,value] of [['small-blind',active?h.sb:config.small_blind],['big-blind',active?h.bb:config.big_blind],['starting-stack',active?h.starting[0]:config.stack_bb*config.big_blind]]){
+    const input=$('#play-'+id);
+    if(active||!input.value)input.value=value;
+    input.disabled=Boolean(active)||waiting;
+  }
+  renderPlayerTypes(count,active,waiting);
   renderOpponents(true,h,s,Boolean(h?.done));
   $('#play-strategy').textContent=active?live.strategy:config.opponents?.[$('#play-opponent').value]?.strategy||'';
-  $('#play-rules').textContent=`${count} 人无限注 · ${h?num(h.starting[0]/h.bb):config.stack_bb} BB 起始筹码 · 每手重置 · 无抽水 · 自动存档`;
+  $('#play-rules').textContent=`${count} 人无限注 · 小盲 / 大盲 ${num($('#play-small-blind').value)} / ${num($('#play-big-blind').value)} · 起始资金 ${num($('#play-starting-stack').value)} 筹码 · 每手重置 · 无抽水 · 自动存档`;
   $('#play-number').textContent=h?'HAND #'+h.id.slice(0,8).toUpperCase():'YOUR NEXT HAND';
-  $('#play-match').textContent=h?h.stacks.length+' 人桌 · '+live.opponent_name:'选好对手，开始一手牌。';
+  $('#play-match').textContent=h?h.stacks.length+' 人桌 · '+tableOpponents(live):'选好对手，开始一手牌。';
   $('#play-street').textContent=h?(h.done?'已结束':streetName[h.street]):'等待发牌';
-  $('#play-villain-name').textContent=live?.opponent_name||'模型对手';
+  $('#play-villain-name').textContent=live?seatTypeLabel(live,1):'模型对手';
   $('#play-villain-position').textContent=position(1,h?.button||0,h?.stacks.length||2);
   $('#play-hero-position').textContent=position(0,h?.button||0,h?.stacks.length||2)+(h?.folded?.[0]?' · 已弃牌':'');
   $('#play-villain-cards').innerHTML=(h?.hole[1]||['??','??']).map(c=>cardHTML(c)).join('');
@@ -68,12 +77,13 @@ function renderPlay(){
   $('#play-board').innerHTML=(h?.board||[]).map(c=>cardHTML(c)).join('')+'<span class="card placeholder" aria-label="尚未发出"></span>'.repeat(5-(h?.board.length||0));
   $('#play-caption').textContent=h?(h.done?'本手已保存':`你已投入 ${num(h.bets[0]/h.bb)} BB · 对手 ${num(h.bets.slice(1).reduce((a,b)=>a+b,0)/h.bb)} BB`):'准备就绪，即可发牌';
   $('#play-turn').textContent=waiting?'模型处理中…':active?(s.actor===0?'轮到你行动':'等待继续'):'READY';
-  $('#play-status').textContent=waiting?'正在处理行动，模型可能需要一些时间…':active?(s.actor===0?'轮到你了。选择下面的动作。':'点击「继续当前对局」让模型行动。'):h?'本手结束，可以复盘或开始下一手。':'选择对手，点击「开始对局」。';
+  $('#play-status').textContent=live?.paused?'对局已暂存到本机，可以关闭页面；下次点击「继续当前对局」。':waiting?'正在处理行动，模型可能需要一些时间…':active?(s.actor===0?'轮到你了。选择下面的动作。':'点击「继续当前对局」让模型行动。'):h?'本手结束，可以复盘或开始下一手。':'选择对手，点击「开始对局」。';
   $('#play-start').hidden=Boolean(active);$('#play-start').disabled=waiting||!liveLoaded;
   $('#play-start').textContent=h?'开始下一手':'开始对局';
-  $('#play-resume').hidden=!active||s.actor===0;$('#play-resume').disabled=waiting;
+  $('#play-save').hidden=!active||Boolean(live?.paused);$('#play-save').disabled=waiting;
+  $('#play-resume').hidden=!active||(!live?.paused&&s.actor===0);$('#play-resume').disabled=waiting;
   $('#play-sync').disabled=liveSending;
-  $('#play-actions').hidden=!active||s.actor!==0;
+  $('#play-actions').hidden=!active||s.actor!==0||Boolean(live?.paused);
   const legal=active?s.legal:{};
   $$('[data-play-action]').forEach(b=>b.disabled=waiting||!legal.actions?.includes(b.dataset.playAction));
   $('#play-call').textContent=legal.call?'跟注 '+num(legal.call/h.bb)+' BB':'跟注';
@@ -95,16 +105,20 @@ async function refreshPlay(){
 }
 async function playRequest(command,extra={}){
   if(liveSending||liveBusy||!liveLoaded)return;
-  const body={id:live?.hand.id,version:live?.hand.actions.length,previous_id:live?.hand.id||null,opponent:$('#play-opponent').value,players:Number($('#play-players').value),...extra};
+  const body={id:live?.hand.id,version:live?.hand.actions.length,previous_id:live?.hand.id||null,opponent:$('#play-opponent').value,small_blind:Number($('#play-small-blind').value),big_blind:Number($('#play-big-blind').value),starting_stack:Number($('#play-starting-stack').value),players:Number($('#play-players').value),player_types:Array.from({length:Number($('#play-players').value)},(_,p)=>p===0?'human':draftPlayerTypes?.[p]||'profile'),...extra};
   liveSending=true;clearTimeout(livePoll);$('#play-error').textContent='';renderPlay();
   try{const state=await api('/api/play/'+command,body);live=state.record;liveBusy=state.busy;}
   catch(e){$('#play-error').textContent=e.message;try{await refreshPlay();}catch{$('#play-error').textContent=e.message+'；请检查本地服务后刷新。';}}
   finally{liveSending=false;renderPlay();if(liveBusy)livePoll=setTimeout(()=>refreshPlay().catch(e=>$('#play-error').textContent=e.message),1500);}
 }
 $('#play-start').onclick=()=>playRequest('start');
+$('#play-save').onclick=()=>playRequest('save');
+for(const id of ['small-blind','big-blind','starting-stack'])$('#play-'+id).onchange=renderPlay;
 $('#play-resume').onclick=()=>playRequest('resume');
 $('#play-opponent').onchange=renderPlay;
 $('#play-players').onchange=renderPlay;
+$('#play-player-types').onchange=e=>{if(e.target.dataset.seat){draftPlayerTypes[Number(e.target.dataset.seat)]=e.target.value;}};
+$('#play-random-types').onclick=()=>{draftPlayerTypes=['human',...Array(8).fill('random')];renderPlay();};
 $('#play-sync').onclick=()=>refreshPlay().then(()=>$('#play-error').textContent='').catch(e=>$('#play-error').textContent=e.message);
 $('#play-allin').onclick=()=>$('#play-amount').value=$('#play-amount').max;
 $('#play-raise-form').onsubmit=e=>{e.preventDefault();playRequest('action',{action:'raise',amount:Number($('#play-amount').value)});};
@@ -177,14 +191,14 @@ function renderStep() {
   const h=current.hand,s=h.snapshots[step];
   renderOpponents(false,h,s,h.done&&$('#reveal').checked);
   $('#hand-number').textContent=`HAND #${h.id.slice(0,8).toUpperCase()} · ${current.demo?'DEMO':'LOCAL'}`;
-  $('#match-name').textContent=`${h.stacks.length} 人桌 · ${current.opponent_name} · ${new Date(h.created).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}`;
+  $('#match-name').textContent=`${h.stacks.length} 人桌 · ${tableOpponents(current)} · ${new Date(h.created).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}`;
   $('#bookmark').textContent=current.bookmarked?'★ 已收藏':'☆ 收藏';
   $('#bookmark').setAttribute('aria-pressed',current.bookmarked);
   $('#street-tabs').innerHTML=Object.entries(streetName).map(([street,name])=>{
     const index=h.snapshots.findIndex(s=>s.street===street);
     return `<button data-step="${index}" ${index<0?'disabled':''} class="${s.street===street?'active':''}">${name}</button>`;
   }).join('');
-  $('#villain-name').textContent=current.opponent_name;
+  $('#villain-name').textContent=seatTypeLabel(current,1);
   $('#villain-position').textContent=position(1,h.button,h.stacks.length);
   $('#hero-position').textContent=position(0,h.button,h.stacks.length)+(s.folded?.[0]?' · 已弃牌':'');
   $('#hero-cards').innerHTML=h.hole[0].map(c=>cardHTML(c)).join('');
@@ -200,7 +214,7 @@ function renderStep() {
   $('#step').max=h.snapshots.length-1;$('#step').value=step;
   $('#step-label').textContent=`${step+1} / ${h.snapshots.length}`;
   $('#prev').disabled=step===0;$('#next').disabled=step===h.snapshots.length-1;
-  const actor=seatName(s.actor);
+  const actor=seatName(s.actor)+(s.actor>0?' · '+seatTypeLabel(current,s.actor):'');
   $('#analysis-context').innerHTML=`<div class="analysis-context"><div class="context-row"><span>当前阶段</span><b>${streetName[s.street]}</b></div><div class="context-row"><span>行动玩家</span><b>${s.actor===null?'无待决策':escape(actor)}</b></div><div class="context-row"><span>待跟注</span><b>${num((s.legal.call||0)/h.bb)} BB</b></div></div>`;
   $('#analyze').disabled=!h.done||s.actor===null;
   $('#analyze').textContent='分析此节点';
@@ -247,7 +261,7 @@ function editModel(key=null){
   const p=key===null ? {name:'',provider:'openai-compatible',base_url:'https://api.deepseek.com',model:'',api_key_env:'',timeout_seconds:30,parameters:{max_tokens:800},strategy:strategyPresets.gto[1]} : config.opponents[key];
   const baseline=p.provider==='baseline';
   $('#model-form').reset();
-  for(const [field,value] of Object.entries({id:key||'',name:p.name,url:p.base_url||'',model:p.model||'','key-file':p.api_key_file||'','key-env':p.api_key_env||'',timeout:p.timeout_seconds||30,strategy:p.strategy,parameters:JSON.stringify(p.parameters||{},null,2)})) $('#model-'+field).value=value;
+  for(const [field,value] of Object.entries({id:key||'',name:p.name,url:p.base_url||'',model:p.model||'','key-env':p.api_key_env||'',timeout:p.timeout_seconds||30,strategy:p.strategy,parameters:JSON.stringify(p.parameters||{},null,2)})) $('#model-'+field).value=value;
   $('#model-id').readOnly=key!==null;
   $('#model-default').checked=config.default_opponent===key;
   $('#model-default').disabled=config.default_opponent===key;
@@ -290,7 +304,6 @@ $('#model-form').onsubmit=async e=>{
     p.name=value('name');p.strategy=value('strategy');
     if(p.provider!=='baseline'){
       Object.assign(p,{base_url:value('url'),model:value('model'),api_key_env:value('key-env'),timeout_seconds:Number(value('timeout')),parameters:JSON.parse(value('parameters'))});
-      if(value('key-file'))p.api_key_file=value('key-file');else delete p.api_key_file;
     }
     const next={...config,opponents:{...config.opponents,[id]:p},default_opponent:$('#model-default').checked?id:config.default_opponent};
     settingsSaving=true;$('#save-model').disabled=true;$('#cancel-model').disabled=true;
@@ -374,7 +387,7 @@ $('#calc-pot').oninput=calculate;$('#calc-call').oninput=calculate;
 $('#config-form').onsubmit=async e=>{
   e.preventDefault();if(settingsSaving)return;settingsSaving=true;
   const status=$('#config-status');status.textContent='保存中…';$('#config-editor').disabled=true;$('#config-form button').disabled=true;
-  try{const next=JSON.parse($('#config-editor').value);config=(await api('/api/config',next)).config;renderSettings();status.textContent='已保存。新启动的 CLI 对局会使用此配置。';status.className='positive';}
+  try{const next=JSON.parse($('#config-editor').value);config=(await api('/api/config',next)).config;draftPlayerTypes=null;$('#play-players').value=config.players;renderSettings();status.textContent='已保存。新的 CLI 和网页对局会使用此配置。';status.className='positive';}
   catch(e){status.textContent='未保存：'+e.message;status.className='negative';}
   finally{settingsSaving=false;$('#config-editor').disabled=false;$('#config-form button').disabled=false;}
 };
@@ -387,7 +400,7 @@ document.addEventListener('keydown',e=>{
 window.addEventListener('beforeunload',e=>{if(noteDirty||settingsDirty||settingsSaving){e.preventDefault();e.returnValue='';}});
 (async()=>{
   try{
-    const data=await api('/api/bootstrap');({config,token,hands}=data);
+    const data=await api('/api/bootstrap');({config,token,hands}=data);strategyPresets=data.strategies;
     source=hands.some(h=>!h.demo)?'real':hands.some(h=>h.demo)?'demo':'real';
     stats();listHands();renderSettings();
     await refreshPlay();

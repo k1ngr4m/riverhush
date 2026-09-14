@@ -1,35 +1,17 @@
 {
+  "language": "zh",
   "database": "data/poker.sqlite3",
-  "stack_bb": 100,
+  "stack_bb": 125,
   "players": 2,
-  "small_blind": 1,
-  "big_blind": 2,
+  "player_types": ["human"],
+  "small_blind": 10,
+  "big_blind": 20,
   "default_opponent": "practice",
   "opponents": {
     "practice": {
       "name": "本地陪练",
       "provider": "baseline",
       "strategy": "偏 GTO 的平衡策略：以位置、有效筹码、底池赔率、范围优势和阻断牌决策，保护过牌范围，混合价值下注与合理诈唬，不因单手输赢偏离策略。不要宣称拥有求解器结果。"
-    },
-    "deepseek": {
-      "name": "DeepSeek · 平衡型",
-      "provider": "openai-compatible",
-      "base_url": "https://api.deepseek.com",
-      "model": "deepseek-flash",
-      "api_key_env": "DEEPSEEK_API_KEY",
-      "api_key_file": "deepseek-api-key",
-      "timeout_seconds": 30,
-      "parameters": {
-        "max_tokens": 800,
-        "thinking": {
-          "type": "disabled"
-        },
-        "response_format": {
-          "type": "json_object"
-        }
-      },
-      "strategy": "偏 GTO 的平衡策略：以位置、有效筹码、底池赔率、范围优势和阻断牌决策，保护过牌范围，混合价值下注与合理诈唬，不因单手输赢偏离策略。不要宣称拥有求解器结果。",
-      "api_key": ""
     },
     "llm": {
       "name": "我的 LLM",

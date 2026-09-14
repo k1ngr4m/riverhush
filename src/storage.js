@@ -3,12 +3,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { validatePlayerTypes } from './strategies.js';
 
 export const ROOT = fileURLToPath(new URL('../', import.meta.url));
 export const DEFAULT_CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.example.json'), 'utf8'));
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v, max = 4000) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 export function validateConfig(c) {
+  if (object(c) && !Object.hasOwn(c, 'language')) c.language = 'zh';
+  if (object(c) && !['zh', 'en'].includes(c.language)) throw Error('language 必须为 zh 或 en / language must be zh or en');
+  if (object(c) && !Object.hasOwn(c, 'player_types')) c.player_types = ['human'];
   if (object(c) && !Object.hasOwn(c, 'players')) c.players = 2;
   if (!object(c) || Object.keys(c).sort().join() !== Object.keys(DEFAULT_CONFIG).sort().join()) throw Error('配置字段须与 config.example.json 一致');
   for (const [key, min, max] of [['players', 2, 9], ['stack_bb', 2, 1000], ['small_blind', 1, 10000], ['big_blind', 2, 20000]]) {
@@ -17,13 +21,14 @@ export function validateConfig(c) {
   if (c.small_blind >= c.big_blind) throw Error('小盲必须小于大盲');
   if (!text(c.database)) throw Error('database 不能为空');
   if (!object(c.opponents) || Object.keys(c.opponents).length < 1 || Object.keys(c.opponents).length > 20) throw Error('请配置 1–20 个对手');
+  validatePlayerTypes(c.player_types, c.opponents);
   if (typeof c.default_opponent !== 'string' || !Object.hasOwn(c.opponents, c.default_opponent)) throw Error('默认对手不存在');
   for (const [id, p] of Object.entries(c.opponents)) {
     if (!/^[a-zA-Z0-9_-]{1,40}$/.test(id) || !object(p)) throw Error('对手标识仅支持字母、数字、横线和下划线');
     if (!['baseline', 'openai-compatible'].includes(p.provider)) throw Error('provider 必须是 baseline 或 openai-compatible');
     const fields = ['name', 'provider', 'strategy'];
     if (p.provider !== 'baseline') fields.push('base_url', 'model', 'api_key_env', 'timeout_seconds', 'parameters');
-    if (fields.some(k => !Object.hasOwn(p, k)) || Object.keys(p).some(k => !fields.includes(k) && !['api_key_file', 'api_key'].includes(k))) {
+    if (fields.some(k => !Object.hasOwn(p, k)) || Object.keys(p).some(k => !fields.includes(k) && k !== 'api_key')) {
       throw Error('对手配置字段不完整或含未知字段');
     }
     if (!text(p.name) || !text(p.strategy)) throw Error('name 和 strategy 须为 1–4000 字文本');
@@ -36,7 +41,6 @@ export function validateConfig(c) {
       throw Error('base_url 须为 HTTPS 地址，本机模型可用 HTTP；不得在 URL 中包含密钥');
     }
     if (!text(p.model) || typeof p.api_key_env !== 'string' || (p.api_key_env && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(p.api_key_env))) throw Error('model 或 api_key_env 无效');
-    if (Object.hasOwn(p, 'api_key_file') && !text(p.api_key_file)) throw Error('api_key_file 须为文件路径');
     if (!Number.isInteger(p.timeout_seconds) || p.timeout_seconds < 1 || p.timeout_seconds > 120) throw Error('超时须为 1–120 秒');
     const params = p.parameters;
     if (!object(params) || Object.keys(params).some(k => !['temperature', 'max_tokens', 'max_completion_tokens', 'reasoning_effort', 'thinking', 'response_format'].includes(k))) throw Error('parameters 含未知字段');
@@ -73,7 +77,6 @@ export const dbPath = (config, configFile) => path.resolve(path.dirname(configFi
 export function profileFor(config, key, configFile) {
   if (!Object.hasOwn(config.opponents, key)) throw Error(`未知对手：${key}`);
   const profile = { ...config.opponents[key] };
-  if (profile.api_key_file) profile.api_key_file = path.resolve(path.dirname(configFile), profile.api_key_file);
   return profile;
 }
 
@@ -96,6 +99,11 @@ export class Store {
     // ponytail: local history scan; add indexed pagination when history exceeds ~10k hands.
     return this.db.prepare('SELECT * FROM hands ORDER BY created DESC').all().map(row => this.unpack(row));
   }
+  discard(id) {
+    const record = this.get(id);
+    if (record.hand.done || record.demo) throw Error('只能放弃未完成的真实对局');
+    this.db.prepare('DELETE FROM hands WHERE id=?').run(id);
+  }
   annotate(id, note, bookmarked) {
     if (typeof id !== 'string' || typeof note !== 'string' || note.length > 10000 || typeof bookmarked !== 'boolean') throw Error('笔记最多 10000 字，收藏必须为布尔值');
     if (!this.db.prepare('UPDATE hands SET note=?, bookmarked=? WHERE id=?').run(note, Number(bookmarked), id).changes) throw Error('手牌不存在');
@@ -110,7 +118,6 @@ export function migrate(sourceDir, homeDir) {
   const source = loadConfig(sourceFile);
   if (!fs.existsSync(targetFile)) {
     const next = structuredClone(source); next.database = 'data/poker.sqlite3';
-    for (const p of Object.values(next.opponents)) if (p.api_key_file) p.api_key_file = path.resolve(sourceDir, p.api_key_file);
     saveConfig(targetFile, next);
   }
   const store = new Store(dbPath(loadConfig(targetFile), targetFile));

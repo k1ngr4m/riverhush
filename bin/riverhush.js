@@ -12,27 +12,61 @@ if (process.versions.node.split('.').map(Number)[0] < 24 ||
   console.error('听河需要 Node.js 24.9 或更高版本。'); process.exit(1);
 }
 const { Hand, publicRecord, recordFor } = await import('../src/engine.js');
+const { seatProfile } = await import('../src/strategies.js');
 const { choose, baseline } = await import('../src/agents.js');
-const { Store, loadConfig, dbPath, profileFor, migrate, acquireLock } = await import('../src/storage.js');
+// Keep Node's SQLite notice from interrupting the interactive prompt; retain all other warnings.
+const emitWarning = process.emitWarning;
+let storage;
+try {
+  process.emitWarning = function(warning, type, ...args) {
+    if (type === 'ExperimentalWarning' && warning === 'SQLite is an experimental feature and might change at any time') return;
+    return emitWarning.call(this, warning, type, ...args);
+  };
+  storage = await import('../src/storage.js');
+} finally { process.emitWarning = emitWarning; }
+const { Store, loadConfig, dbPath, profileFor, migrate, acquireLock } = storage;
 const SUITS = { s: '♠', h: '♥', d: '♦', c: '♣' };
+let language = 'zh';
+const t = (zh, en) => language === 'en' ? en : zh;
 const streets = { preflop: '翻前', flop: '翻牌', turn: '转牌', river: '河牌' };
-const cards = values => values.map(c => `[${c[0]}${SUITS[c[1]]}]`).join(' ') || '等待发牌';
+const cards = values => values.map(c => `[${c[0]}${SUITS[c[1]]}]`).join(' ') || t('等待发牌', 'Waiting for cards');
 const signed = n => (n > 0 ? '+' : '') + n;
 let cleanup = () => {}, activeGame = false;
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
-  console.log(activeGame ? '\n对局已保存。继续：riverhush --resume' : '\n已退出。'); cleanup(); process.exit(0);
+  console.log(activeGame ? t('\n对局已保存。继续：riverhush --resume', '\nGame saved. Resume: riverhush --resume') : t('\n已退出。', '\nExited.')); cleanup(); process.exit(0);
 });
 
+function displayError(message) {
+  if (language !== 'en') return message;
+  const messages = {
+    '当前不可执行这个动作': 'This action is not available',
+    '未配置 API Key': 'API key is not configured',
+    '模型超时、连接或响应校验失败': 'Model timeout, connection failure, or invalid response',
+    '已有进程正在使用此牌库，请先退出另一场对局或网页服务': 'This database is in use; close the other game or web server first',
+    '文件或锁已存在，未覆盖原文件。': 'File or lock already exists; nothing was overwritten.',
+    '人数须为 2–9 的整数': 'Players must be an integer from 2 to 9',
+    '手数须为 1–10000': 'Hands must be an integer from 1 to 10000',
+    '端口须为 0–65535': 'Port must be an integer from 0 to 65535',
+  };
+  return messages[message] || message
+    .replace(/^加注总额必须是 (.+) 的整数$/, 'Raise total must be an integer from $1')
+    .replace(/^模型接口 HTTP (\d+)$/, 'Model API HTTP $1')
+    .replace(/^未知对手：(.+)$/, 'Unknown opponent: $1')
+    .replace(/^对手 (.+) 已被移除，请恢复配置后续局$/, 'Opponent $1 was removed; restore its configuration to resume')
+    .replace(/^对手 (.+) 的类型已更改，请恢复原配置后续局$/, 'Opponent $1 changed provider; restore its configuration to resume')
+    .replace(/^已有启动中的进程，请稍后重试：(.+)$/, 'A process is starting; try again later: $1')
+    .replace(/^锁文件无效，请检查 (.+)$/, 'Invalid lock file; check $1');
+}
 function parseAction(value, hand) {
   const words = value.trim().toLowerCase().split(/\s+/), legal = hand.legal();
-  if (!value.trim()) throw Error('请输入动作；空回车不会自动下注');
+  if (!value.trim()) throw Error(t('请输入动作；空回车不会自动下注', 'Enter an action; an empty line will not place a bet'));
   if (value.trim().toLowerCase() === 'a') {
     if (legal.actions.includes('raise')) return { action: 'raise', amount: legal.raise_max };
     if (legal.actions.includes('call') && legal.call === hand.stacks[hand.actor]) return { action: 'call' };
-    throw Error('当前不能全押');
+    throw Error(t('当前不能全押', 'All-in is not available'));
   }
   const action = ({ f: 'fold', x: 'check', c: 'call', r: 'raise' })[words[0]] || words[0];
-  if (words.length !== (action === 'raise' ? 2 : 1) || (action === 'raise' && !/^\d+$/.test(words[1]))) throw Error('用法：r 12；其他动作无需数额');
+  if (words.length !== (action === 'raise' ? 2 : 1) || (action === 'raise' && !/^\d+$/.test(words[1]))) throw Error(t('用法：r 12；其他动作无需数额', 'Usage: r 12; other actions take no amount'));
   const decision = { action, amount: action === 'raise' ? Number(words[1]) : null };
   hand.validate(decision.action, decision.amount); return decision;
 }
@@ -43,56 +77,61 @@ async function play(options, config, configFile, store) {
   const lines = rl[Symbol.asyncIterator]();
   const ask = async prompt => { process.stdout.write(prompt); const { value, done } = await lines.next(); return done ? null : value; };
   try {
-    const unfinished = store.all().find(r => !r.hand.done && !r.demo);
-    if (unfinished && !options.resume) throw Error('发现未完成对局，请运行 riverhush --resume');
-    if (!unfinished && options.resume) throw Error('没有待继续的对局');
+    let unfinished = store.all().find(r => !r.hand.done && !r.demo);
+    if (unfinished && !options.resume) {
+      const keep = t('发现未完成对局，请运行 riverhush --resume', 'An unfinished game exists. Run riverhush --resume');
+      const answer = await ask(t('发现未完成对局。输入 d 放弃并开始新局，回车保留退出 > ', 'An unfinished game exists. Enter d to discard and start a new game, or Enter to keep and exit > '));
+      if (answer?.trim().toLowerCase() !== 'd') throw Error(keep);
+      const confirmation = await ask(t('确认放弃？该手未完成记录将被删除且无法恢复，不计入战绩。输入 yes 确认，其他输入取消 > ', 'Discard this hand? Its unfinished record will be permanently deleted and excluded from results. Type yes to confirm; anything else cancels > '));
+      if (confirmation?.trim().toLowerCase() !== 'yes') throw Error(keep);
+      store.discard(unfinished.hand.id);
+      unfinished = null;
+      console.log(t('已放弃未完成对局。', 'Unfinished game discarded.'));
+    }
+    if (!unfinished && options.resume) throw Error(t('没有待继续的对局', 'No saved game to resume'));
     let record = unfinished || null;
     const key = record?.opponent || options.opponent || config.default_opponent;
-    const profile = profileFor(config, key, configFile);
-    if (record) {
-      if (profile.provider !== record.provider) throw Error('对手类型已更改，请恢复原配置后续局');
-      Object.assign(profile, { name: record.opponent_name, strategy: record.strategy });
-      if (record.provider !== 'baseline') profile.model = record.model;
-    }
+    const profile = record ? { name: record.opponent_name, provider: record.provider, model: record.model, strategy: record.strategy } : profileFor(config, key, configFile);
     if (record) options.players = record.hand.stacks.length;
     const session = record?.session || randomUUID();
-    console.log(`\n听河 / RIVERHUSH\n${record?.hand.stacks.length || options.players} 人无限注 · 每手 ${config.stack_bb} BB · 无抽水 · 每手重置`);
-    console.log(`对手：${profile.name} · ${profile.model || '离线启发式，不是 LLM'}\n策略：${profile.strategy}`);
-    console.log('q / Ctrl+C 保存退出；网页复盘：riverhush web');
+    console.log(t(`\n听河 / RIVERHUSH\n${record?.hand.stacks.length || options.players} 人无限注 · 每手 ${record ? record.hand.starting[0] / record.hand.bb : config.stack_bb} BB · 无抽水 · 每手重置`, `\nRIVERHUSH\n${record?.hand.stacks.length || options.players} players · No-limit · Per hand ${record ? record.hand.starting[0] / record.hand.bb : config.stack_bb} BB · No rake · Stacks reset each hand`));
+    console.log(t(`默认对手：${profile.name} · ${profile.model || t('离线启发式，不是 LLM', 'Offline heuristic, not an LLM')}\n策略：${profile.strategy}`, `Default opponent: ${profile.name} · ${profile.model || t('离线启发式，不是 LLM', 'Offline heuristic, not an LLM')}\nStrategy: ${profile.strategy}`));
+    console.log(t('q / Ctrl+C 保存退出；网页复盘：riverhush web', 'q / Ctrl+C to save and quit; web replay: riverhush web'));
     for (let number = 0; number < options.hands; number++) {
       const played = store.all().filter(r => r.session === session).length;
       const h = record ? Hand.restore(record.hand) : new Hand({ stack: config.stack_bb * config.big_blind,
         smallBlind: config.small_blind, bigBlind: config.big_blind, players: options.players, button: played % options.players });
-      record ||= recordFor(h, profile, key, session); store.save(record); activeGame = !h.done;
-      console.log(`\n手牌 #${h.id.slice(0, 8)}`);
+      record ||= recordFor(h, profile, key, session, false, config.player_types, undefined, config.opponents); h.stacks.forEach((_, p) => { if (p && !h.folded[p]) seatProfile(record, config.opponents, p); }); record.paused = false; store.save(record); activeGame = !h.done;
+      console.log(t(`\n手牌 #${h.id.slice(0, 8)}`, `\nHand #${h.id.slice(0, 8)}`));
+      record.seats?.slice(1).forEach((seat, i) => console.log(`AI ${i + 1} · ${seat.label}${seat.requested_type === 'random' ? t('（随机分配）', ' (randomly assigned)') : ''}`));
       while (!h.done) {
-        console.log(`\n${'─'.repeat(58)}\n${streets[h.street]} · 底池 ${h.pot / h.bb} BB · BTN ${h.button === 0 ? '你' : profile.name}`);
-        console.log(`公共牌 ${cards(h.board)}\n你的手牌 ${cards(h.hole[0])} | 筹码 ${h.stacks[0] / h.bb} BB`);
-        h.stacks.forEach((chips, p) => console.log(`${p === 0 ? '你' : 'AI ' + p + ' · ' + profile.name}${p === h.button ? ' · BTN' : ''} | 筹码 ${chips / h.bb} BB · 本轮投入 ${h.bets[p] / h.bb} BB${h.folded[p] ? ' · 已弃牌' : chips === 0 ? ' · ALL-IN' : ''}`));
+        console.log(t(`\n${'─'.repeat(58)}\n${streets[h.street]} · 底池 ${h.pot / h.bb} BB · BTN ${h.button === 0 ? t('你', 'You') : (record.seats?.[h.button]?.label || profile.name)}`, `\n${'─'.repeat(58)}\n${h.street[0].toUpperCase() + h.street.slice(1)} · Pot ${h.pot / h.bb} BB · BTN ${h.button === 0 ? t('你', 'You') : (record.seats?.[h.button]?.label || profile.name)}`));
+        console.log(t(`公共牌 ${cards(h.board)}\n你的手牌 ${cards(h.hole[0])} | 筹码 ${h.stacks[0] / h.bb} BB`, `Board ${cards(h.board)}\nYour cards ${cards(h.hole[0])} | Stack ${h.stacks[0] / h.bb} BB`));
+        h.stacks.forEach((chips, p) => console.log(t(`${p === 0 ? t('你', 'You') : 'AI ' + p + ' · ' + (record.seats?.[p]?.label || profile.name)}${p === h.button ? ' · BTN' : ''} | 筹码 ${chips / h.bb} BB · 本轮投入 ${h.bets[p] / h.bb} BB${h.folded[p] ? t(' · 已弃牌', ' · Folded') : chips === 0 ? ' · ALL-IN' : ''}`, `${p === 0 ? t('你', 'You') : 'AI ' + p + ' · ' + (record.seats?.[p]?.label || profile.name)}${p === h.button ? ' · BTN' : ''} | Stack ${chips / h.bb} BB · Street contribution ${h.bets[p] / h.bb} BB${h.folded[p] ? t(' · 已弃牌', ' · Folded') : chips === 0 ? ' · ALL-IN' : ''}`)));
         let decision;
         if (h.actor === 0) {
           const legal = h.legal();
-          console.log(`本轮已投入 ${h.bets[0]}，待跟注 ${legal.call} 筹码（1 BB = ${h.bb} 筹码）`);
-          if (legal.actions.includes('raise')) console.log(`加注总额 ${legal.raise_min}–${legal.raise_max} 筹码；r 12 表示本轮加到 12`);
-          console.log(`可用：${legal.actions.join(' / ')}；f 弃牌，x 过牌，c 跟注，r 数额 加注，a 全押，q 保存退出`);
-          const value = await ask('你 > ');
-          if (value === null || value.trim().toLowerCase() === 'q') { console.log('\n对局已保存。继续：riverhush --resume'); return; }
-          try { decision = parseAction(value, h); } catch (e) { console.log(`输入无效：${e.message}`); continue; }
+          console.log(t(`本轮已投入 ${h.bets[0]}，待跟注 ${legal.call} 筹码（1 BB = ${h.bb} 筹码）`, `Street contribution ${h.bets[0]}, to call ${legal.call} chips (1 BB = ${h.bb} chips)`));
+          if (legal.actions.includes('raise')) console.log(t(`加注总额 ${legal.raise_min}–${legal.raise_max} 筹码；r 12 表示本轮加到 12`, `Raise total ${legal.raise_min}–${legal.raise_max} chips; r 12 raises the street total to 12`));
+          console.log(t(`可用：${legal.actions.join(' / ')}；f 弃牌，x 过牌，c 跟注，r 数额 加注，a 全押，q 保存退出`, `Available: ${legal.actions.join(' / ')}; f fold, x check, c call, r amount raise, a all-in, q save and quit`));
+          const value = await ask(t('你 > ', 'You > '));
+          if (value === null || value.trim().toLowerCase() === 'q') { console.log(t('\n对局已保存。继续：riverhush --resume', '\nGame saved. Resume: riverhush --resume')); return; }
+          try { decision = parseAction(value, h); } catch (e) { console.log(t(`输入无效：${displayError(e.message)}`, `Invalid input: ${displayError(e.message)}`)); continue; }
         } else {
-          console.log(`AI ${h.actor} · ${profile.name} 思考中…`); decision = await choose(h, profile);
-          if (decision.source === 'fallback') console.log(`[备用策略接管] ${decision.error}`);
+          console.log(t(`AI ${h.actor} · ${record.seats?.[h.actor]?.label || profile.name} 思考中…`, `AI ${h.actor} · ${record.seats?.[h.actor]?.label || profile.name} thinking…`)); decision = await choose(h, seatProfile(record, config.opponents, h.actor));
+          if (decision.source === 'fallback') console.log(t(`[备用策略接管] ${displayError(decision.error)}`, `[Fallback strategy] ${displayError(decision.error)}`));
           console.log(`AI ${h.actor} → ${decision.action}${decision.amount ? ' ' + decision.amount : ''}`);
         }
         h.act(decision); record.hand = h.dump(); store.save(record);
       }
       activeGame = false;
-      console.log(`\n公共牌 ${cards(h.board)}`);
-      h.hole.slice(1).forEach((hole, i) => console.log(`AI ${i + 1} 手牌 ${cards(hole)} · 净收益 ${signed(h.result.net[i + 1] / h.bb)} BB`));
-      h.result.pots.forEach((pot, i) => console.log(`${i ? '边池 ' + i : '主池'} ${pot.amount / h.bb} BB → ${pot.winners.map(p => p === 0 ? '你' : 'AI ' + p).join('、')}`));
-      console.log(`${h.result.kind === 'showdown' ? '摊牌' : '弃牌结束'} · 你的净收益 ${signed(h.result.net[0] / h.bb)} BB · 已保存`);
+      console.log(t(`\n公共牌 ${cards(h.board)}`, `\nBoard ${cards(h.board)}`));
+      h.hole.slice(1).forEach((hole, i) => console.log(t(`AI ${i + 1} 手牌 ${cards(hole)} · 净收益 ${signed(h.result.net[i + 1] / h.bb)} BB`, `AI ${i + 1} cards ${cards(hole)} · Net ${signed(h.result.net[i + 1] / h.bb)} BB`)));
+      h.result.pots.forEach((pot, i) => console.log(`${i ? t('边池 ', 'Side pot ') + i : t('主池', 'Main pot')} ${pot.amount / h.bb} BB → ${pot.winners.map(p => p === 0 ? t('你', 'You') : 'AI ' + p).join(t('、', ', '))}`));
+      console.log(t(`${h.result.kind === 'showdown' ? t('摊牌', 'Showdown') : t('弃牌结束', 'Hand ended by folding')} · 你的净收益 ${signed(h.result.net[0] / h.bb)} BB · 已保存`, `${h.result.kind === 'showdown' ? t('摊牌', 'Showdown') : t('弃牌结束', 'Hand ended by folding')} · Your net ${signed(h.result.net[0] / h.bb)} BB · Saved`));
       record = null;
       if (number < options.hands - 1) {
-        const answer = await ask('回车下一手 / q 结束 > ');
+        const answer = await ask(t('回车下一手 / q 结束 > ', 'Enter for next hand / q to quit > '));
         if (answer === null || answer.trim().toLowerCase() === 'q') break;
       }
     }
@@ -153,7 +192,9 @@ async function main() {
     if (!positionals[1]) throw Error('用法：riverhush migrate /旧项目目录');
     console.log(`已导入 ${migrate(path.resolve(positionals[1]), home)} 手；原文件保留。配置：${path.join(home, 'config.json')}`); return;
   }
-  const configFile = path.join(home, 'config.json'), config = loadConfig(configFile), store = new Store(dbPath(config, configFile));
+  const configFile = path.join(home, 'config.json'), config = loadConfig(configFile);
+  language = config.language;
+  const store = new Store(dbPath(config, configFile));
   const options = { ...values, players: Number(values.players ?? config.players), hands: Number(values.hands), port: Number(values.port) };
   try {
     if (!Number.isInteger(options.players) || options.players < 2 || options.players > 9) throw Error('人数须为 2–9 的整数');
@@ -173,11 +214,13 @@ async function main() {
       const profile = { name: '本地陪练', provider: 'baseline', strategy: '平衡启发式，非 GTO 求解器' };
       for (let i = 0; i < options.hands; i++) {
         const hand = new Hand({ stack: config.stack_bb * config.big_blind, smallBlind: config.small_blind, bigBlind: config.big_blind, players: options.players, button: i % options.players, random });
-        while (!hand.done) hand.act(baseline(hand.view(hand.actor), { random, samples: 100 }));
-        store.save(recordFor(hand, profile, 'practice', session, true));
+        const opponents = { practice: profile, ...Object.fromEntries(Object.entries(config.opponents).map(([key, p]) => [key, { name: p.name, provider: 'baseline', strategy: p.strategy }])) };
+        const record = recordFor(hand, profile, 'practice', session, true, config.player_types, random, opponents);
+        while (!hand.done) hand.act(baseline(hand.view(hand.actor), { random, samples: 100, type: record.seats[hand.actor].type }));
+        record.hand = hand.dump(); store.save(record);
       }
       console.log(`已生成 ${options.hands} 手演示对局，未调用 API。查看：riverhush web`);
     }
   } finally { store.close(); }
 }
-main().catch(e => { cleanup(); console.error('错误：' + (e.code === 'EEXIST' ? '文件或锁已存在，未覆盖原文件。' : e.message)); process.exitCode = 1; });
+main().catch(e => { cleanup(); console.error(t('错误：', 'Error: ') + displayError(e.code === 'EEXIST' ? '文件或锁已存在，未覆盖原文件。' : e.message)); process.exitCode = 1; });
