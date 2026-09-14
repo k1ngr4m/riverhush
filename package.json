@@ -1,6 +1,6 @@
 {
   "name": "@k1ngr4m/riverhush",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "听河 · Riverhush — 2–9 人 AI 德州扑克，支持 CLI、网页对局与本地复盘。",
   "type": "module",
   "bin": { "riverhush": "bin/riverhush.js" },
