@@ -44,12 +44,12 @@
               <div class="play-basic-actions"><button class="secondary" data-play-action="fold">弃牌</button><button class="secondary" data-play-action="check">过牌</button><button id="play-call" class="primary" data-play-action="call">跟注</button></div>
               <form id="play-raise-form"><label for="play-amount" id="play-raise-label">加注至（筹码）</label><div class="play-raise-input"><input id="play-amount" type="number" min="1" step="1" required><button id="play-allin" class="secondary" type="button">填入全押</button><button class="primary" type="submit">加注</button></div><p id="play-raise-hint" class="fine"></p></form>
             </div>
-            <div id="play-result" hidden><p id="play-result-text"></p><button id="play-review" class="secondary">复盘这一手 ↗</button></div>
+            <div id="play-result" hidden><div id="play-result-text" class="settlement" role="status"></div><button id="play-review" class="secondary">复盘这一手 ↗</button></div>
             <p id="play-error" class="negative" role="alert"></p>
           </div>
         </section>
         <aside class="play-aside">
-          <section class="panel play-setup"><div class="panel-heading"><h2>你的牌桌</h2><span class="tag">2–9 PLAYERS</span></div><label for="play-players">牌桌人数（含你）</label><select id="play-players"><option value="">使用配置人数</option><option value="2">2 人 · 你 + 1 位电脑</option><option value="3">3 人 · 你 + 2 位电脑</option><option value="4">4 人 · 你 + 3 位电脑</option><option value="5">5 人 · 你 + 4 位电脑</option><option value="6">6 人 · 你 + 5 位电脑</option><option value="7">7 人 · 你 + 6 位电脑</option><option value="8">8 人 · 你 + 7 位电脑</option><option value="9">9 人 · 你 + 8 位电脑</option></select><label for="play-small-blind">小盲（筹码）</label><input id="play-small-blind" type="number" min="1" max="10000" step="1" required><label for="play-big-blind">大盲（筹码）</label><input id="play-big-blind" type="number" min="2" max="20000" step="1" required><label for="play-starting-stack">起始资金（每人筹码）</label><input id="play-starting-stack" type="number" min="1" max="20000000" step="1" required><label for="play-opponent">默认对手（用于 profile 座位）</label><select id="play-opponent"></select><p id="play-strategy" class="fine"></p><div class="seat-types-heading"><h3>各座位对手</h3><button id="play-random-types" class="text-button" type="button">全部随机</button></div><div id="play-player-types"></div><p class="fine">每个座位使用所选对手的模型、密钥和策略。随机从已配置对手中抽取，每手固定，可重复。默认配置位于 config.json 的 player_types。</p><button id="play-start" class="primary" disabled>开始对局</button><button id="play-new-session" class="secondary" hidden>重置筹码，重新开桌</button><button id="play-resume" class="primary" hidden>继续当前对局</button><button id="play-save" class="secondary" hidden>暂存对局</button><button id="play-sync" class="text-button">刷新当前牌局</button><p class="fine">每步自动保存到你的账号；暂存后可关闭页面，下次点击「继续当前对局」。也可以在终端使用 riverhush --user 你的用户名 --resume 继续。</p></section>
+          <section class="panel play-setup"><div class="panel-heading"><h2>你的牌桌</h2><span class="tag">2–9 PLAYERS</span></div><label for="play-players">牌桌人数（含你）</label><select id="play-players"><option value="">使用配置人数</option><option value="2">2 人 · 你 + 1 位电脑</option><option value="3">3 人 · 你 + 2 位电脑</option><option value="4">4 人 · 你 + 3 位电脑</option><option value="5">5 人 · 你 + 4 位电脑</option><option value="6">6 人 · 你 + 5 位电脑</option><option value="7">7 人 · 你 + 6 位电脑</option><option value="8">8 人 · 你 + 7 位电脑</option><option value="9">9 人 · 你 + 8 位电脑</option></select><label for="play-small-blind">小盲（筹码）</label><input id="play-small-blind" type="number" min="1" max="10000" step="1" required><label for="play-big-blind">大盲（筹码）</label><input id="play-big-blind" type="number" min="2" max="20000" step="1" required><label for="play-starting-stack">起始资金（每人筹码）</label><input id="play-starting-stack" type="number" min="1" max="20000000" step="1" required><label for="play-opponent">默认对手（用于 profile 座位）</label><select id="play-opponent"></select><p id="play-strategy" class="fine"></p><div class="seat-types-heading"><h3>各座位对手</h3><button id="play-random-types" class="text-button" type="button">全部随机</button></div><div id="play-player-types"></div><p class="fine">每个座位使用所选对手的模型、密钥和策略。随机从已配置对手中抽取，每手固定，可重复。默认座位配置可在「模型与策略」的高级配置中修改。</p><button id="play-start" class="primary" disabled>开始对局</button><button id="play-new-session" class="secondary" hidden>重置筹码，重新开桌</button><button id="play-resume" class="primary" hidden>继续当前对局</button><button id="play-save" class="secondary" hidden>暂存对局</button><button id="play-sync" class="text-button">刷新当前牌局</button><p class="fine">每步自动保存到你的账号；暂存后可关闭页面，下次点击「继续当前对局」。也可以在终端使用 riverhush --user 你的用户名 --resume 继续。</p></section>
           <section class="panel actions-panel"><div class="panel-heading"><h2>本手行动</h2><span class="muted">自动记录</span></div><div id="play-history" class="action-list"><p class="fine">发牌后显示行动记录</p></div></section>
         </aside>
       </div>
@@ -76,7 +76,7 @@
               <div class="seat hero"><div id="hero-cards" class="cards"></div><div class="seat-meta"><span>你 <small>HERO</small></span><span id="hero-position" class="position"></span></div><div id="hero-stack" class="stack"></div></div>
               <div id="turn-badge" class="turn-badge"></div>
             </div>
-            <p id="replay-pots" class="pot-results" hidden></p><div class="replay-controls"><div class="control-buttons"><button id="prev" class="square secondary" aria-label="上一步">←</button><button id="autoplay" class="secondary">播放</button><button id="next" class="square secondary" aria-label="下一步">→</button></div><input id="step" type="range" min="0" value="0" aria-label="回放节点"><span id="step-label" class="mono"></span></div>
+            <div id="replay-pots" class="pot-results settlement" role="status" hidden></div><div class="replay-controls"><div class="control-buttons"><button id="prev" class="square secondary" aria-label="上一步">←</button><button id="autoplay" class="secondary">播放</button><button id="next" class="square secondary" aria-label="下一步">→</button></div><input id="step" type="range" min="0" value="0" aria-label="回放节点"><span id="step-label" class="mono"></span></div>
             <div class="replay-options"><label><input type="checkbox" id="reveal">显示对手手牌</label><span>← → 切换节点 · 空格播放</span></div>
             <div class="notes"><div class="panel-heading"><h2>复盘笔记</h2><span id="note-status" role="status" class="muted"></span></div><textarea id="note" rows="3" placeholder="当时给对手什么范围？这个尺寸想让哪些牌跟注？" aria-label="复盘笔记"></textarea><button id="save-note" class="secondary">保存笔记</button></div>
           </div>
@@ -94,7 +94,23 @@
       <section class="study-notes"><article><span>01 / 位置</span><h2>单挑，按钮也是小盲</h2><p>按钮翻前先行动，翻后最后行动。相同的手牌，在不同位置可以有不同的处理方式。</p></article><article><span>02 / 尺寸</span><h2>先问下注的目的</h2><p>价值下注希望更差的牌跟注；诈唬希望更好的牌弃掉。结合牌面、范围与剩余筹码选择尺寸。</p></article><article><span>03 / 复盘</span><h2>好决策也会输一手</h2><p>隐藏对手手牌，回到行动前写下你的假设。再看摊牌和摘要，区分决策质量与发牌结果。</p></article></section>
     </section>
     <section id="page-settings" class="page" hidden>
-      <div class="page-heading"><div><h1>模型与策略</h1><p>为对手设置模型连接和打法。保存后，新开的 CLI 对局会读取最新设置。</p></div><button id="add-model" class="primary">＋ 添加模型</button></div>
+      <div class="page-heading"><div><h1>模型与策略</h1><p>供应商与模型仅对当前账号生效。先保存供应商，再选择模型并配置对手。</p></div></div>
+      <div id="provider-workspace" class="provider-workspace">
+        <aside class="panel provider-sidebar"><div class="panel-heading"><h2>模型供应商</h2><button id="add-provider" class="secondary">＋ 新增</button></div><div id="provider-list"></div></aside>
+        <div class="provider-detail panel">
+          <form id="provider-form"><div class="panel-heading"><h2 id="provider-title">新增供应商</h2><div class="heading-actions"><button id="delete-provider" type="button" class="quiet">删除供应商</button><button id="cancel-provider" type="button" class="secondary">取消</button><button id="save-provider" class="primary">保存配置</button></div></div>
+            <div class="provider-fields"><label>名称<input id="provider-name" required maxlength="4000" placeholder="例如 DeepSeek" autocomplete="off"></label><label>API Base URL<input id="provider-url" required type="url" placeholder="https://api.example.com/v1" autocomplete="off"><small>支持内网地址，如 http://10.1.41.51:1234/v1；不包含 /chat/completions 或 /models。</small></label><label>API Key<input id="provider-key" type="password" maxlength="4000" placeholder="服务无需鉴权时可留空" autocomplete="new-password"><small>已保存的密钥以圆点显示；不修改则保留，清空后保存则删除密钥。</small></label></div>
+            <p id="provider-status" role="status"></p>
+          </form>
+          <section class="provider-models"><div class="panel-heading"><h2>已配置模型</h2><div class="heading-actions"><button id="fetch-models" class="secondary">获取模型列表</button><button id="manual-model" class="secondary">＋ 手动添加</button></div></div>
+            <label class="sr-only" for="provider-model-search">搜索模型 ID</label><input id="provider-model-search" type="search" placeholder="搜索模型 ID">
+            <p id="catalog-status" role="status"></p><div id="provider-model-list"></div>
+            <form id="manual-model-form" hidden><label>模型 ID<input id="manual-model-id" required maxlength="4000" placeholder="输入完整模型 ID"></label><div class="heading-actions"><button class="primary">保存模型</button><button id="cancel-manual-model" type="button" class="secondary">取消</button></div></form>
+            <div id="model-catalog" hidden><h3>可选模型</h3><p class="fine">点击添加后才会保存到当前供应商。</p><div id="model-catalog-list"></div></div>
+          </section>
+        </div>
+      </div>
+      <div class="panel-heading opponents-heading"><h2>对手与策略</h2><button id="add-model" class="primary">＋ 添加对手</button></div>
       <div id="model-cards" class="model-cards"></div>
       <p id="settings-status" class="settings-status" role="status"></p>
       <section id="model-panel" class="panel config-panel" hidden>
@@ -105,15 +121,15 @@
             <label>显示名称<input id="model-name" required maxlength="4000" placeholder="例如 DeepSeek · 平衡型"></label>
           </fieldset>
           <fieldset id="connection-fields" class="model-fields"><legend>模型连接 · OpenAI 兼容接口</legend>
-            <label>API 地址<input id="model-url" type="url" required placeholder="https://api.deepseek.com" autocomplete="off"><small>填写基础地址，不需要 /chat/completions。</small></label>
-            <label>模型名称<input id="model-model" required placeholder="deepseek-flash" autocomplete="off"></label>
+            <label id="model-url-label">API 地址<input id="model-url" type="url" required placeholder="https://api.deepseek.com" autocomplete="off"><small>填写基础地址，不需要 /chat/completions。</small></label>
+            <label id="model-provider-label" hidden>供应商<select id="model-provider"></select></label><label id="model-selection-label" hidden>模型<select id="model-selection"></select></label><label id="model-text-label">模型名称<input id="model-model" required placeholder="deepseek-flash" autocomplete="off"></label>
             <label hidden>密钥环境变量<input id="model-key-env" pattern="[A-Za-z_][A-Za-z0-9_]*" placeholder="例如 DEEPSEEK_API_KEY" autocomplete="off"><small>填变量名。读取顺序：环境变量 → config.json 的 api_key；本机免鉴权可都留空。</small></label>
             <label>请求超时（秒）<input id="model-timeout" type="number" required min="1" max="120" step="1"></label>
           </fieldset>
           <fieldset class="model-fields"><legend>对战策略</legend>
             <label class="field-wide">策略预设<select id="strategy-preset"></select><small>选择预设后仍可修改策略文字；点击「保存模型」才会生效。</small></label>
             <label class="field-wide">策略提示<textarea id="model-strategy" required maxlength="4000" rows="4"></textarea><small id="strategy-help">默认偏 GTO；可以改成紧凶、松凶，或写出你想练习的打法。</small></label>
-            <label class="check-field field-wide"><input id="model-default" type="checkbox">设为默认对手（直接输入 riverhush 时使用）</label>
+            <label class="check-field field-wide"><input id="model-default" type="checkbox">设为默认对手</label>
           </fieldset>
           <details id="model-advanced" class="model-advanced"><summary>高级生成参数</summary><label for="model-parameters" class="fine">JSON 参数，可配置 token 上限、temperature 和思考模式。</label><textarea id="model-parameters" rows="6" spellcheck="false"></textarea></details>
           <div class="config-footer"><p id="model-status" role="status"></p><div class="heading-actions"><button id="cancel-model" type="button" class="secondary">取消</button><button id="save-model" type="submit" class="primary">保存模型</button></div></div>

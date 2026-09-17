@@ -41,7 +41,7 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-打开 <http://127.0.0.1:7006>。镜像使用 Node.js 24，以非 root 用户运行；配置与 SQLite 记录保存在命名卷 `riverhush-data`，容器内路径为 `/data/config.json` 和 `/data/data/poker.sqlite3`。可以在网页「模型与策略」中配置模型，或通过高级完整 JSON 设置 `language` 等选项。
+打开 <http://127.0.0.1:7006>。镜像使用 Node.js 24，以非 root 用户运行；配置与 SQLite 记录保存在命名卷 `riverhush-data`，账号与模型配置集中保存在 `/data/accounts.sqlite3`，用户牌局保存在 `/data/users/<账号 ID>/data/poker.sqlite3`。可以在网页「模型与策略」中配置模型，或通过高级完整 JSON 设置 `language` 等选项。
 
 停止和更新：
 
@@ -153,9 +153,9 @@ HTTP 不加密登录密码和对战内容。长期公网使用应在 HTTPS 反�
 
 Web 使用用户名和密码注册、登录，支持退出登录；不再使用 `RIVERHUSH_WEB_PASSWORD` 或浏览器 Basic Auth。用户名为 3–32 位英文字母、数字、横线或下划线（不区分大小写），密码为 12–128 个字符。注册后自动进入自己的工作空间，默认使用离线陪练。
 
-账号和会话保存在 `~/.riverhush/accounts.sqlite3`，每个用户的配置和牌库保存在 `~/.riverhush/users/<账号 ID>/`。密码使用随机盐和 scrypt 哈希保存，登录会话有效期为 7 天，服务重启仍有效，退出立即撤销当前会话。HTTPS 部署会给 Cookie 添加 Secure 标记。备份时保留整个 `~/.riverhush` 目录。
+账号、会话和所有用户的模型配置集中保存在 `~/.riverhush/accounts.sqlite3`；`user_configs` 表以 `user_id` 隔离配置，用户牌库继续保存在 `~/.riverhush/users/<账号 ID>/`。密码使用随机盐和 scrypt 哈希保存，登录会话有效期为 7 天，服务重启仍有效，退出立即撤销当前会话。HTTPS 部署会给 Cookie 添加 Secure 标记。备份时保留整个 `~/.riverhush` 目录。
 
-用户在「模型与策略」填写自己的 API Key；网页账号不能读取服务器环境变量，只能连接公网 HTTPS 模型接口。旧版 CLI 数据和模型密钥保留在原目录，不会自动分配给第一个注册者。
+用户在「模型与策略」填写自己的 API Key；网页账号不能读取服务器环境变量，支持公网 HTTPS 和内网 IP 的 HTTP/HTTPS 模型接口（10.x.x.x、172.16–31.x.x、192.168.x.x），例如 `http://10.1.41.51:1234/v1`。模型服务需能从运行 Riverhush 的服务器访问。旧版 CLI 数据和模型密钥保留在原目录，不会自动分配给第一个注册者。
 
 SSH 登录服务器后，可使用网页账号的数据进行终端对战或导出（SSH 用户本身拥有这些本地数据的访问权限）：
 
@@ -175,7 +175,7 @@ riverhush migrate ~/.riverhush --user alice
 
 ## 数据与原版本迁移
 
-配置固定保存在 `~/.riverhush/config.json`，牌库默认 `~/.riverhush/data/poker.sqlite3`。工作目录、升级或重新安装不会改变数据位置。
+无账号 CLI 的配置固定保存在 `~/.riverhush/config.json`，牌库默认 `~/.riverhush/data/poker.sqlite3`。工作目录、升级或重新安装不会改变数据位置。
 
 旧版本数据可直接导入，无需 Python：
 
@@ -218,11 +218,15 @@ riverhush models
 
 ## 模型与策略
 
-在 Web「模型与策略」点击「添加模型」或卡片上的「配置对手」，直接填写 API 地址、模型名称、API Key / 环境变量、超时和策略提示；勾选「设为默认对手」后，直接运行 `riverhush` 即可使用。生成参数和完整 JSON 保留在高级选项中。也可编辑 `~/.riverhush/config.json`。新启动的对局读取最新配置；续局沿用保存的模型名和策略。
+在 Web「模型与策略」先新增供应商，填写名称、API Base URL 和 API Key（免鉴权服务可留空），保存后点击「获取模型列表」选择添加，或手动填写模型 ID。获取列表不会自动启用全部模型。然后在「对手与策略」添加对手，选择供应商、已配置模型、超时和打法，可设为默认对手。删除仍被对手引用的供应商或模型前，须先调整对手配置。
+
+网页和 `riverhush --user alice` 共用总库中的配置。密钥只保存在供应商处，浏览器返回圆点占位；不修改则保留，清空保存则删除。新账号只有本地陪练，不继承服务器模型密钥。旧账号的 `config.json` 首次读取时自动迁入总库，相同地址和密钥归并为一个供应商；原文件保留备份，迁移成功后不再读写其中的模型设置。迁移失败会报错并保留原文件。
+
+无账号的 CLI 仍可编辑 `~/.riverhush/config.json`。新启动的对局读取最新配置；续局沿用保存的模型名和策略。
 
 「策略预设」提供偏 GTO、紧凶 TAG、松凶 LAG、跟注站、极紧型 Nit、疯狂型 Maniac、剥削型、短筹码型、特定弱点型。选择会填入策略提示，可继续自定义，保存后 CLI 和网页的新对局都会使用。不会改动模型连接或牌桌筹码。本地离线陪练不支持这些 LLM 提示词预设；剥削型目前只基于本手已提供的信息，短码训练可在完整配置中将 `stack_bb` 调为 20。
 
-模板见 [config.example.json](config.example.json)，内置 `practice`、`deepseek`、`llm`、`local`。可添加多个配置，每次选择其中一个对手。
+无账号 CLI 模板见 [config.example.json](config.example.json)，内置 `practice`、`llm`、`local`。可添加多个配置，每次选择其中一个对手。
 
 - `base_url`：模型 API 前缀，程序追加 `/chat/completions`。
 - `model`：供应商提供的模型 ID。

@@ -165,6 +165,21 @@ export class Hand {
 export function publicRecord(record) {
   const result = structuredClone(record), h = result.hand;
   delete h.deck;
+  if (h.done && h.result?.kind === 'showdown') {
+    h.result.best_cards = h.hole.map((hole, p) => {
+      if (!h.result.winners.includes(p)) return [];
+      const cards = [...h.board, ...hole], target = rankHand(cards);
+      for (let a = 0; a < cards.length - 4; a++)
+        for (let b = a + 1; b < cards.length - 3; b++)
+          for (let c = b + 1; c < cards.length - 2; c++)
+            for (let d = c + 1; d < cards.length - 1; d++)
+              for (let e = d + 1; e < cards.length; e++) {
+                const five = [cards[a], cards[b], cards[c], cards[d], cards[e]];
+                if (compare(rankHand(five), target) === 0) return five;
+              }
+      return [];
+    });
+  }
   if (!h.done) {
     h.hole = h.hole.map((cards, p) => p === 0 ? cards : ['??', '??']);
     for (const a of h.actions) if (a.player !== 0) { a.reason = '对局结束后可见'; delete a.equity; }

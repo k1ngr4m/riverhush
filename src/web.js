@@ -2,18 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { openingMix, review, choose } from './agents.js';
+import { openingMix, review, choose, listModels } from './agents.js';
 import { RANKS, Hand, publicRecord, recordFor, nextRecord } from './engine.js';
-import { ROOT, DEFAULT_CONFIG, Store, dbPath, loadConfig, saveConfig, profileFor, acquireLock } from './storage.js';
+import { ROOT, Store, dbPath, loadConfig, saveConfig, profileFor, acquireLock } from './storage.js';
 
 import { Accounts, SESSION_SECONDS } from './accounts.js';
 
+import { HIDDEN_KEY, loadAccountConfig, saveAccountConfig, resolveModels } from './model-config.js';
+
 import { strategyPresets, seatProfile } from './strategies.js';
 
-const HIDDEN_KEY = '••••••••';
 export function publicConfig(config) {
   const result = structuredClone(config);
-  for (const p of Object.values(result.opponents)) if (p.api_key) p.api_key = HIDDEN_KEY;
+  for (const p of Object.values(result.providers || result.opponents)) if (p.api_key) p.api_key = HIDDEN_KEY;
   return result;
 }
 
@@ -26,6 +27,7 @@ export function summaries(store) {
   });
 }
 export function createGameServer(store, configFile, { publicOrigin = '', accountMode = false } = {}) {
+  const readConfig = () => accountMode ? loadAccountConfig(configFile) : loadConfig(configFile);
   const token = randomBytes(32).toString('hex');
   let playing = false;
   const latest = () => {
@@ -38,7 +40,7 @@ export function createGameServer(store, configFile, { publicOrigin = '', account
     const release = acquireLock(store.path + '.play.lock');
     playing = true;
     try {
-      const config = loadConfig(configFile);
+      const config = resolveModels(readConfig());
       let record = latest(), hand, profile;
       if (command === 'start') {
         if (record && !record.hand.done) throw Error('已有未完成对局，请继续当前手牌');
@@ -78,7 +80,7 @@ export function createGameServer(store, configFile, { publicOrigin = '', account
       record.hand = hand.dump(); store.save(record);
       while (!hand.done && hand.actor !== 0) {
         const profile = seatProfile(record, config.opponents, hand.actor);
-        hand.act(await choose(hand, accountMode ? { ...profile, api_key_env: '', publicOnly: true } : profile));
+        hand.act(await choose(hand, accountMode ? { ...profile, api_key_env: '', accountMode: true } : profile));
         record.hand = hand.dump(); store.save(record);
       }
       return { record: publicRecord(store.get(hand.id)), busy: false };
@@ -101,7 +103,13 @@ export function createGameServer(store, configFile, { publicOrigin = '', account
         if (Object.hasOwn(staticFiles, url.pathname)) {
           const [name, mime] = staticFiles[url.pathname]; send(200, fs.readFileSync(path.join(ROOT, 'web', name)), mime + '; charset=utf-8');
         } else if (url.pathname === '/api/identity') send(200, { app: 'riverhush', configFile });
-        else if (url.pathname === '/api/bootstrap') send(200, { token, user: req.account ? { username: req.account.username } : null, strategies: strategyPresets, config: publicConfig(loadConfig(configFile)), hands: summaries(store) });
+        else if (url.pathname === '/api/bootstrap') send(200, { token, user: req.account ? { username: req.account.username } : null, strategies: strategyPresets, config: publicConfig(readConfig()), hands: summaries(store) });
+        else if (/^\/api\/providers\/[a-zA-Z0-9_-]+\/models$/.test(url.pathname) && accountMode) {
+          const id = url.pathname.split('/')[3], config = readConfig();
+          if (!Object.hasOwn(config.providers, id)) { send(404, { error: '供应商不存在' }); return; }
+          const provider = config.providers[id];
+          send(200, { models: await listModels(provider) });
+        }
         else if (url.pathname === '/api/hands') send(200, summaries(store));
         else if (url.pathname === '/api/play') send(200, playState());
         else if (url.pathname === '/api/hand') send(200, publicRecord(store.get(query.get('id'))));
@@ -126,7 +134,10 @@ export function createGameServer(store, configFile, { publicOrigin = '', account
           send(200, await play(url.pathname.split('/').at(-1), body)); return;
         } else if (url.pathname === '/api/note') store.annotate(body.id, body.note, body.bookmarked);
         else if (url.pathname === '/api/config') {
-          if (accountMode && Object.values(body.opponents || {}).some(p => p?.api_key_env)) throw Error('个人账号请直接填写自己的 API Key，不支持读取服务器环境变量');
+          if (accountMode) {
+            const config = saveAccountConfig(configFile, body);
+            send(200, { ok: true, config: publicConfig(config) }); return;
+          }
           const previous = loadConfig(configFile);
           if (body.database !== previous.database) throw Error('修改数据库路径请编辑配置文件并重启服务');
           for (const [id, p] of Object.entries(body.opponents || {})) {
@@ -194,13 +205,8 @@ export function createServer(store, configFile, { publicOrigin = process.env.RIV
       if (!session) { send(401, { error: '请先登录' }); return; }
       if (!workspaces.has(session.id)) {
         const file = path.join(home, 'users', session.id, 'config.json');
-        if (!fs.existsSync(file)) {
-          const config = structuredClone(DEFAULT_CONFIG);
-          delete config.opponents.local;
-          for (const p of Object.values(config.opponents)) if (p.provider !== 'baseline') { p.api_key_env = ''; p.api_key = ''; }
-          saveConfig(file, config);
-        }
-        const userStore = new Store(dbPath(loadConfig(file), file));
+        const config = loadAccountConfig(file);
+        const userStore = new Store(dbPath(config, file));
         workspaces.set(session.id, { store: userStore, server: createGameServer(userStore, file, { publicOrigin, accountMode: true }) });
       }
       req.account = session;

@@ -72,3 +72,63 @@ test('web model form adds, edits, selects default and retains valid config on er
   element('#model-default').checked=true;await submit();assert.equal(saved.default_opponent,'practice');
   assert.deepEqual(saved.opponents.practice,DEFAULT_CONFIG.opponents.practice);
 });
+
+test('account form saves providers before models, selects discovered models, and retains edits on errors', async () => {
+  const { webcrypto } = await import('node:crypto');
+  const { validateModelConfig } = await import('../src/model-config.js');
+  const elements = new Map();
+  const element = selector => {
+    if (!elements.has(selector)) elements.set(selector, { get value(){return this._value||''}, set value(v){this._value=String(v)}, textContent: '', innerHTML: '', hidden: false, disabled: false, checked: false, reset(){}, focus(){}, scrollIntoView(){} });
+    return elements.get(selector);
+  };
+  let saved = { ...structuredClone(DEFAULT_CONFIG), providers: {} }, writes = 0, discoveryError = false;
+  saved.opponents = { practice: saved.opponents.practice };
+  const context = vm.createContext({
+    document: { querySelector: element, querySelectorAll: () => [], addEventListener(){} }, window: { addEventListener(){} },
+    structuredClone, setTimeout, clearTimeout, crypto: { getRandomValues: v => webcrypto.getRandomValues(v) },
+    fetch: async (url, options) => {
+      if (url === '/api/bootstrap') return { ok: true, json: async () => ({ config: publicConfig(saved), strategies: strategyPresets, hands: [], token: 'test' }) };
+      if (url === '/api/play') return { ok: true, json: async () => ({ record: null, busy: false }) };
+      if (url.endsWith('/models')) return { ok: !discoveryError, json: async () => discoveryError ? { error: '模型接口 HTTP 401' } : { models: ['alpha', 'beta'] } };
+      assert.equal(url, '/api/config');
+      try {
+        const next = JSON.parse(options.body);
+        for (const [id,p] of Object.entries(next.providers)) if (p.api_key === '••••••••') p.api_key = saved.providers[id].api_key;
+        saved = validateModelConfig(next); writes++;
+        return { ok: true, json: async () => ({ config: publicConfig(saved) }) };
+      } catch (e) { return { ok: false, json: async () => ({ error: e.message }) }; }
+    }
+  });
+  vm.runInContext(fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8'), context);
+  await new Promise(resolve => setImmediate(resolve));
+  const submit = selector => element(selector).onsubmit({ preventDefault(){} });
+  assert.equal(element('#fetch-models').disabled, true);
+  assert.equal(element('#add-model').disabled, true);
+  element('#provider-name').value = 'Service'; element('#provider-url').value = 'https://example.com/v1/'; element('#provider-key').value = 'test-secret';
+  element('#provider-form').oninput(); await submit('#provider-form');
+  const id = Object.keys(saved.providers)[0]; assert.ok(id);
+  assert.equal(saved.providers[id].base_url, 'https://example.com/v1');
+  assert.equal(element('#provider-key').value, '••••••••');
+  assert.equal(element('#fetch-models').disabled, false);
+  await element('#fetch-models').onclick(); assert.equal(writes, 1); assert.deepEqual(saved.providers[id].models, []);
+  await vm.runInContext("changeProviderModel('alpha')", context);
+  assert.deepEqual(saved.providers[id].models, ['alpha']);
+  assert.equal(element('#model-catalog').hidden, false);
+  assert.match(element('#model-catalog-list').innerHTML, /已添加/);
+  element('#provider-model-search').value = 'beta'; element('#provider-model-search').oninput();
+  assert.doesNotMatch(element('#model-catalog-list').innerHTML, /alpha/);
+  await assert.rejects(vm.runInContext("changeProviderModel('alpha')", context), /已经添加/);
+  discoveryError = true; await element('#fetch-models').onclick(); assert.match(element('#catalog-status').textContent, /手动添加/);
+  element('#manual-model').onclick(); element('#manual-model-id').value = ' beta '; await submit('#manual-model-form');
+  assert.deepEqual(saved.providers[id].models, ['alpha', 'beta']);
+  vm.runInContext('editModel()', context);
+  element('#model-id').value = 'opponent'; element('#model-name').value = 'Opponent'; element('#model-selection').value = 'beta'; element('#model-default').checked = true;
+  element('#model-form').oninput(); await submit('#model-form');
+  assert.equal(saved.opponents.opponent.provider_id, id); assert.equal(saved.opponents.opponent.model, 'beta');
+  assert.equal(saved.opponents.opponent.base_url, undefined); assert.equal(saved.default_opponent, 'opponent');
+  await assert.rejects(vm.runInContext("changeProviderModel('beta',true)", context), /引用/);
+  await element('#delete-provider').onclick(); assert.match(element('#provider-status').textContent, /引用/);
+  element('#provider-url').value = 'http://external.example'; element('#provider-form').oninput(); await submit('#provider-form');
+  assert.match(element('#provider-status').textContent, /未保存/); assert.equal(element('#provider-url').value, 'http://external.example');
+  assert.equal(saved.providers[id].base_url, 'https://example.com/v1');
+});

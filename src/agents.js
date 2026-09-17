@@ -3,7 +3,9 @@ import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
 import dns from 'node:dns';
-import { BlockList, isIP } from 'node:net';
+import { isIP } from 'node:net';
+import { publicAddress, lanAddress } from './model-network.js';
+export { publicAddress } from './model-network.js';
 import { DECK, RANKS, compare, rankHand, secureRandom } from './engine.js';
 import { strategyPresets } from './strategies.js';
 
@@ -68,23 +70,19 @@ const ca = [...tls.getCACertificates('default')];
 if (process.platform === 'darwin' && fs.existsSync('/etc/ssl/cert.pem')) ca.push(fs.readFileSync('/etc/ssl/cert.pem', 'utf8'));
 const httpsAgent = new https.Agent({ ca, proxyEnv: process.env });
 const httpAgent = new http.Agent({ proxyEnv: process.env });
-const privateNetworks = new BlockList();
-for (const [ip, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3]]) privateNetworks.addSubnet(ip, prefix);
-const publicV6 = new BlockList(); publicV6.addSubnet('2000::', 3, 'ipv6');
-for (const [ip, prefix] of [['2001::', 32], ['2001:db8::', 32], ['2002::', 16]]) privateNetworks.addSubnet(ip, prefix, 'ipv6');
-export const publicAddress = address => isIP(address) === 4 ? !privateNetworks.check(address) : isIP(address) === 6 && publicV6.check(address, 'ipv6') && !privateNetworks.check(address, 'ipv6');
-export function chatRequest(url, body, key, seconds, publicOnly = false) {
+export function chatRequest(url, body, key, seconds, accountMode = false) {
   return new Promise((resolve, reject) => {
     const target = new URL(url), transport = target.protocol === 'https:' ? https : http;
     const hostname = target.hostname.replace(/^\[|\]$/g, '');
-    if (publicOnly && (target.protocol !== 'https:' || (isIP(hostname) && !publicAddress(hostname)))) { reject(Error('账号模型仅支持公网 HTTPS 地址')); return; }
+    const allowed = address => lanAddress(address) || (target.protocol === 'https:' && publicAddress(address));
+    if (accountMode && (!['http:', 'https:'].includes(target.protocol) || (target.protocol === 'http:' && !lanAddress(hostname)) || (isIP(hostname) && !allowed(hostname)))) { reject(Error('账号模型支持公网 HTTPS 或内网 IP 的 HTTP/HTTPS 地址')); return; }
     const headers = { 'Content-Type': 'application/json' };
     if (key) headers.Authorization = 'Bearer ' + key;
-    const request = transport.request(target, { method: 'POST', headers,
-      agent: publicOnly || ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) ? false : target.protocol === 'https:' ? httpsAgent : httpAgent,
-      ...(publicOnly ? { ca, lookup: (host, options, callback) => dns.lookup(host, { all: true }, (error, addresses) => {
+    const request = transport.request(target, { method: body === undefined ? 'GET' : 'POST', headers,
+      agent: accountMode || lanAddress(hostname) || ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) ? false : target.protocol === 'https:' ? httpsAgent : httpAgent,
+      ...(accountMode ? { ca, lookup: (host, options, callback) => dns.lookup(host, { all: true }, (error, addresses) => {
         if (error) return callback(error);
-        if (!addresses.length || addresses.some(a => !publicAddress(a.address))) return callback(Error('账号模型不能访问服务器内部网络'));
+        if (!addresses.length || addresses.some(a => !allowed(a.address))) return callback(Error('模型地址不能指向回环、链路本地或其他保留网络'));
         if (options.all) callback(null, addresses); else callback(null, addresses[0].address, addresses[0].family);
       }) } : {}),
       signal: AbortSignal.timeout(seconds * 1000) }, response => {
@@ -104,6 +102,12 @@ export function chatRequest(url, body, key, seconds, publicOnly = false) {
     request.end(JSON.stringify(body)); // HTTP redirects are deliberately not followed; credentials stay at the configured endpoint.
   });
 }
+export async function listModels(provider, accountMode = true) {
+  const result = await chatRequest(provider.base_url.replace(/\/+$/, '') + '/models', undefined, provider.api_key || '', 30, accountMode);
+  if (!Array.isArray(result?.data) || result.data.some(m => typeof m?.id !== 'string' || !m.id.trim() || m.id.length > 4000)) throw Error('供应商返回的模型列表格式无效');
+  return [...new Set(result.data.map(m => m.id.trim()))].sort();
+}
+
 export async function choose(hand, profile) {
   const view = hand.view(hand.actor);
   if (profile.provider === 'baseline') return baseline(view, { type: profile.type || 'profile' });
@@ -118,7 +122,7 @@ export async function choose(hand, profile) {
       `For raises, amount must be an integer within raise_min and raise_max. No markdown. Strategy: ${profile.strategy}`;
     const body = { ...profile.parameters, model: profile.model, messages: [
       { role: 'system', content: system }, { role: 'user', content: JSON.stringify(view) }] };
-    const result = await chatRequest(profile.base_url.replace(/\/+$/, '') + '/chat/completions', body, key, profile.timeout_seconds, profile.publicOnly);
+    const result = await chatRequest(profile.base_url.replace(/\/+$/, '') + '/chat/completions', body, key, profile.timeout_seconds, profile.accountMode);
     const content = result.choices[0].message.content.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
     const decision = JSON.parse(content);
     hand.validate(decision.action, decision.amount);

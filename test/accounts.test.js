@@ -54,16 +54,36 @@ test('accounts isolate records/config, reject unauthenticated access, persist se
     const exported = path.join(home, 'alice-export.json');
     execFileSync(process.execPath, [path.join(ROOT, 'bin/riverhush.js'), 'export', exported, '--home', home, '--user', 'alice']);
     assert.equal(JSON.parse(fs.readFileSync(exported))[0].hand.id, id);
-    const own = structuredClone(bootstrap.config); own.opponents.llm.api_key = 'alice-api-key';
+    assert.deepEqual(Object.keys(bootstrap.config.opponents), ['practice']);
+    assert.deepEqual(bootstrap.config.providers, {});
+    const own = structuredClone(bootstrap.config);
+    own.providers.service = { name: 'Alice service', base_url: 'https://example.com/v1', api_key: 'alice-api-key', models: ['example-model'] };
+    own.opponents.llm = { provider: 'openai-compatible', provider_id: 'service', model: 'example-model', name: 'Alice model', strategy: 'Balanced', timeout_seconds: 30, parameters: {} };
     assert.equal((await post('/api/config', own)).status, 200);
     assert.ok(!(await request(base, '/api/bootstrap', { cookie: b })).text.includes('alice-api-key'));
-    own.opponents.llm.api_key_env = 'SERVER_SECRET'; assert.equal((await post('/api/config', own)).status, 400);
+    own.opponents.llm.api_key_env = 'SERVER_SECRET'; assert.equal((await post('/api/config', own)).status, 400); delete own.opponents.llm.api_key_env;
+    const bobConfig = (await request(base, '/api/bootstrap', { cookie: b })).data().config;
+    assert.deepEqual(bobConfig.providers, {});
+    assert.equal((await request(base, '/api/providers/service/models', { cookie: b })).status, 404);
+    assert.equal((await request(base, '/api/providers/service/models')).status, 401);
+    const masked = (await request(base, '/api/bootstrap', { cookie: a })).data().config;
+    assert.equal(masked.providers.service.api_key, '••••••••');
+    assert.equal((await post('/api/config', masked)).status, 200);
+    const noProvider = structuredClone(masked); delete noProvider.providers.service;
+    assert.equal((await post('/api/config', noProvider)).status, 400);
+    const noModel = structuredClone(masked); noModel.providers.service.models = [];
+    assert.equal((await post('/api/config', noModel)).status, 400);
+    const cliModels = execFileSync(process.execPath, [path.join(ROOT, 'bin/riverhush.js'), 'models', '--home', home, '--user', 'alice'], { encoding: 'utf8' });
+    assert.match(cliModels, /Alice model.*example-model/);
     own.database = '../another-user.sqlite3'; assert.equal((await post('/api/config', own)).status, 400);
     const database = new DatabaseSync(path.join(home, 'accounts.sqlite3'));
+    const configs = database.prepare('SELECT user_id,config FROM user_configs').all(); assert.equal(configs.length, 2);
+    assert.equal(JSON.parse(configs.find(r => JSON.parse(r.config).providers.service).config).providers.service.api_key, 'alice-api-key');
     const rows = database.prepare('SELECT * FROM users').all(); assert.equal(rows.length, 2);
     assert.notEqual(rows[0].password_hash, rows[1].password_hash); assert.ok(!JSON.stringify(rows).includes(body.password)); database.close();
     await stop(); await start();
     assert.equal((await request(base, '/api/hands', { cookie: a })).data().length, 1);
+    assert.equal((await request(base, '/api/bootstrap', { cookie: a })).data().config.providers.service.name, 'Alice service');
     assert.equal((await request(base, '/api/auth/logout', { cookie: a, body: {} })).status, 200);
     assert.equal((await request(base, '/api/bootstrap', { cookie: a })).status, 401);
     const login = await request(base, '/api/auth/login', { body }); assert.equal(login.status, 200);
@@ -78,7 +98,7 @@ test('accounts isolate records/config, reject unauthenticated access, persist se
     assert.equal(store.all().length, 0);
   } finally { await stop(); store.close(); fs.rmSync(home, { recursive: true }); }
 });
-test('account model connections cannot read private or loopback networks', async () => {
+test('public address classification and account loopback protections', async () => {
   for (const address of ['127.0.0.1','10.1.2.3','169.254.169.254','172.16.0.1','192.168.1.1','::1','::ffff:127.0.0.1','fc00::1','2002:7f00:1::']) assert.equal(publicAddress(address), false, address);
   assert.equal(publicAddress('8.8.8.8'), true);
   await assert.rejects(chatRequest('https://127.0.0.1/chat/completions', {}, '', 1, true));

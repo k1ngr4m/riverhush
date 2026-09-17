@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { lanAddress } from './model-network.js';
 import { validatePlayerTypes } from './strategies.js';
 
 export const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -37,8 +38,8 @@ export function validateConfig(c) {
     let url;
     try { url = new URL(p.base_url); } catch { throw Error('base_url 不是合法 URL'); }
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
-      (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) {
-      throw Error('base_url 须为 HTTPS 地址，本机模型可用 HTTP；不得在 URL 中包含密钥');
+      (url.protocol === 'http:' && !lanAddress(url.hostname) && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) {
+      throw Error('base_url 须为 HTTPS 地址，本机或内网 IP 模型可用 HTTP；不得在 URL 中包含密钥');
     }
     if (!text(p.model) || typeof p.api_key_env !== 'string' || (p.api_key_env && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(p.api_key_env))) throw Error('model 或 api_key_env 无效');
     if (!Number.isInteger(p.timeout_seconds) || p.timeout_seconds < 1 || p.timeout_seconds > 120) throw Error('超时须为 1–120 秒');

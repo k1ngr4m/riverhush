@@ -219,7 +219,9 @@ async function main() {
     if (!positionals[1]) throw Error('用法：riverhush migrate /旧项目目录');
     console.log(`已导入 ${migrate(path.resolve(positionals[1]), home)} 手；原文件保留。配置：${path.join(home, 'config.json')}`); return;
   }
-  const configFile = path.join(home, 'config.json'), config = loadConfig(configFile);
+  const configFile = path.join(home, 'config.json');
+  const { loadAccountConfig, resolveModels } = await import('../src/model-config.js');
+  const config = values.user ? resolveModels(loadAccountConfig(configFile)) : loadConfig(configFile);
   language = config.language;
   const store = new Store(dbPath(config, configFile));
   const options = { ...values, players: Number(values.players ?? config.players), hands: Number(values.hands), port: Number(values.port ?? '8080') };

@@ -9,12 +9,13 @@ const suits = {s:'♠',h:'♥',d:'♦',c:'♣'};
 let strategyPresets = {}, draftPlayerTypes = null;
 let hands = [], config = {}, token = '', current = null, step = 0, source = 'real', timer = null, page = 'play';
 let selectVersion = 0, analysisVersion = 0, rangeData = [], noteDirty = false;
+let selectedProvider = null, providerDirty = false, availableModels = [], catalogLoading = false;
 let editingModel = null, settingsDirty = false, settingsSaving = false;
 let live = null, liveBusy = false, liveSending = false, liveLoaded = false, livePoll = null;
 const num = (n) => Number(n).toLocaleString('zh-CN',{maximumFractionDigits:1});
 const signed = (n) => (n > 0 ? '+' : '') + num(n);
 const pct = (n) => (n * 100).toFixed(1) + '%';
-const cardHTML = (c, mini=false) => c === '??' ? '<span class="card back" aria-label="隐藏手牌">r.</span>' : `<span class="${mini?'mini-card':'card'} ${suitName[c[1]]}" aria-label="${escape(c[0])}${suits[c[1]]}">${escape(c[0])}${mini ? suits[c[1]] : `<span class="suit">${suits[c[1]]}</span>`}</span>`;
+const cardHTML = (c, mini=false, winning=false) => c === '??' ? '<span class="card back" aria-label="隐藏手牌">r.</span>' : `<span class="${mini?'mini-card':'card'} ${suitName[c[1]]}${winning?' winning-card':''}" aria-label="${escape(c[0])}${suits[c[1]]}${winning?' · 获胜最佳五张牌':''}">${escape(c[0])}${mini ? suits[c[1]] : `<span class="suit">${suits[c[1]]}</span>`}</span>`;
 const position = (p, button, n=2) => { const d=(p-button+n)%n; return n===2?(d===0?'BTN / SB':'BB'):d===0?'BTN':d===1?'SB':d===2?'BB':d===n-1?'CO':d===n-2?'HJ':d===n-3?'LJ':d===3?'UTG':'UTG+'+(d-3); };
 const seatTypeLabel = (record,p) => record?.seats?.[p]?.label || record?.opponent_name || '默认对手';
 function renderPlayerTypes(count,active,waiting){
@@ -31,12 +32,18 @@ function renderPlayerTypes(count,active,waiting){
 const tableOpponents = record => record?.seats?.some(s=>s.opponent)?[...new Set(record.seats.slice(1).map(s=>s.label))].join(' / '):record?.opponent_name||'';
 const seatName = p => p===0?'你':'AI '+p;
 const potResults = h => (h.result?.pots||[]).map((p,i)=>`${i?'边池 '+i:'主池'} ${num(p.amount/h.bb)} BB → ${p.winners.map(seatName).join('、')}`).join(' · ');
+const winningCards = (h,p,done=h?.done) => done ? (p===undefined?h?.result?.best_cards?.flat():h?.result?.best_cards?.[p])||[] : [];
+function settlementHTML(h,reveal=true){
+  return `<div class="settlement-heading"><b>本手结算 · ${h.result.kind==='showdown'?'摊牌':'弃牌结束'}</b><span>你的净收益 <strong class="${h.result.net[0]<0?'negative':'positive'}">${signed(h.result.net[0]/h.bb)} BB</strong></span></div>`+
+    h.result.winners.map(p=>`<div class="settlement-winner"><div><b>${seatName(p)} 获胜</b><span>${escape(h.result.hands?.[p]||'其他玩家弃牌')} · 净收益 ${signed(h.result.net[p]/h.bb)} BB</span></div>${reveal||p===0?`<div class="mini-cards" aria-label="获胜最佳五张牌">${winningCards(h,p).map(c=>cardHTML(c,true)).join('')}</div>`:''}</div>`).join('')+
+    `<div class="fine">${escape(potResults(h))}</div>`;
+}
 function renderOpponents(prefix,h,s,reveal){
   const multi=h&&h.stacks.length>2, roster=$(prefix?'#play-opponents':'#opponents');
   roster.hidden=!multi;$(prefix?'#play-table':'#replay-table').className='table-scene'+(multi?' multiplayer':'');
   if(!multi)return;
   const folded=s.folded||h.stacks.map((_,p)=>h.actions.slice(0,s.action_count).some(a=>a.player===p&&a.action==='fold'));
-  roster.innerHTML=h.hole.slice(1).map((hole,i)=>{const p=i+1;return `<div class="opponent-seat ${s.actor===p?'acting':''} ${folded[p]?'folded':''}"><div class="seat-meta"><b>AI ${p}</b><span class="position">${position(p,h.button,h.stacks.length)}</span></div><div class="seat-type-label">${escape(seatTypeLabel(prefix?live:current,p))}</div><div class="cards">${(reveal?hole:['??','??']).map(c=>cardHTML(c)).join('')}</div><div class="stack">${num(s.stacks[p]/h.bb)} BB</div><small>${folded[p]?'已弃牌':s.done?'已结束':s.stacks[p]===0?'ALL-IN':s.actor===p?'正在行动':'本轮 '+num(s.bets[p]/h.bb)+' BB'}</small></div>`;}).join('');
+  roster.innerHTML=h.hole.slice(1).map((hole,i)=>{const p=i+1;return `<div class="opponent-seat ${s.actor===p?'acting':''} ${folded[p]?'folded':''}"><div class="seat-meta"><b>AI ${p}</b><span class="position">${position(p,h.button,h.stacks.length)}</span></div><div class="seat-type-label">${escape(seatTypeLabel(prefix?live:current,p))}</div><div class="cards">${(reveal?hole:['??','??']).map(c=>cardHTML(c,false,winningCards(h,p,s.done).includes(c))).join('')}</div><div class="stack">${num(s.stacks[p]/h.bb)} BB</div><small>${folded[p]?'已弃牌':s.done?'已结束':s.stacks[p]===0?'ALL-IN':s.actor===p?'正在行动':'本轮 '+num(s.bets[p]/h.bb)+' BB'}</small></div>`;}).join('');
 }
 function error(message) { $('#error').textContent = message; $('#error').hidden = !message; }
 async function api(url, body) {
@@ -70,14 +77,14 @@ function renderPlay(){
   $('#play-villain-name').textContent=live?seatTypeLabel(live,1):'模型对手';
   $('#play-villain-position').textContent=position(1,h?.button||0,h?.stacks.length||2);
   $('#play-hero-position').textContent=position(0,h?.button||0,h?.stacks.length||2)+(h?.folded?.[0]?' · 已弃牌':'');
-  $('#play-villain-cards').innerHTML=(h?.hole[1]||['??','??']).map(c=>cardHTML(c)).join('');
-  $('#play-hero-cards').innerHTML=(h?.hole[0]||['??','??']).map(c=>cardHTML(c)).join('');
+  $('#play-villain-cards').innerHTML=(h?.hole[1]||['??','??']).map(c=>cardHTML(c,false,winningCards(h,1).includes(c))).join('');
+  $('#play-hero-cards').innerHTML=(h?.hole[0]||['??','??']).map(c=>cardHTML(c,false,winningCards(h,0).includes(c))).join('');
   $('#play-villain-stack').textContent=h?num(h.stacks[1]/h.bb)+' BB':'— BB';
   $('#play-hero-stack').textContent=h?num(h.stacks[0]/h.bb)+' BB':'— BB';
   $('#play-pot').textContent=h?num((h.done?h.result.pot:s.pot)/h.bb)+' BB':'0 BB';
-  $('#play-board').innerHTML=(h?.board||[]).map(c=>cardHTML(c)).join('')+'<span class="card placeholder" aria-label="尚未发出"></span>'.repeat(5-(h?.board.length||0));
-  $('#play-caption').textContent=h?(h.done?'本手已保存':`你已投入 ${num(h.bets[0]/h.bb)} BB · 对手 ${num(h.bets.slice(1).reduce((a,b)=>a+b,0)/h.bb)} BB`):'准备就绪，即可发牌';
-  $('#play-turn').textContent=waiting?'模型处理中…':active?(s.actor===0?'轮到你行动':'等待继续'):'READY';
+  $('#play-board').innerHTML=(h?.board||[]).map(c=>cardHTML(c,false,winningCards(h,undefined).includes(c))).join('')+'<span class="card placeholder" aria-label="尚未发出"></span>'.repeat(5-(h?.board.length||0));
+  $('#play-caption').textContent=h?(h.done?h.result.winners.map(p=>seatName(p)+'获胜'+(h.result.hands?.[p]?' · '+h.result.hands[p]:'')).join(' / '):`你已投入 ${num(h.bets[0]/h.bb)} BB · 对手 ${num(h.bets.slice(1).reduce((a,b)=>a+b,0)/h.bb)} BB`):'准备就绪，即可发牌';
+  $('#play-turn').textContent=waiting?'模型处理中…':active?(s.actor===0?'轮到你行动':'等待继续'):h?.done?'已结算':'READY';
   $('#play-status').textContent=live?.paused?'对局已暂存到服务器，可以关闭页面；下次点击「继续当前对局」。':waiting?'正在处理行动，模型可能需要一些时间…':active?(s.actor===0?'轮到你了。选择下面的动作。':'点击「继续当前对局」让模型行动。'):h?(h.stacks.some(s=>s===0)?'有玩家筹码已输光，请重新开桌。':'本手结束，下一手继承当前筹码；重新开桌才会重置。'):'选择对手，点击「开始对局」。';
   $('#play-start').hidden=Boolean(active);$('#play-start').disabled=waiting||!liveLoaded;
   $('#play-start').textContent=h?'继续下一手（继承筹码）':'开始对局';
@@ -97,7 +104,7 @@ function renderPlay(){
   $('#play-raise-label').textContent=`加注至（筹码，1 BB = ${h?.bb||config.big_blind} 筹码）`;
   $('#play-raise-hint').textContent=legal.raise_min?`本轮总额 ${legal.raise_min}–${legal.raise_max} 筹码，包含本轮已投入筹码。`:'';
   $('#play-result').hidden=!h?.done;
-  $('#play-result-text').textContent=h?.done?`${h.result.kind==='showdown'?'摊牌':'弃牌结束'} · 你的净收益 ${signed(h.result.net[0]/h.bb)} BB${h.result.hands&&!h.folded?.[0]?' · 你：'+h.result.hands[0]:''} · ${potResults(h)}`:'';
+  $('#play-result-text').innerHTML=h?.done?settlementHTML(h):'';
   $('#play-review').disabled=waiting;
   $('#play-history').innerHTML=h?.actions.length?h.actions.map(a=>`<div class="action-row"><span class="action-avatar">${seatName(a.player)}</span><span>${streetName[a.street]} · ${actionName[a.action]}${a.source==='fallback'?'<small class="fallback">（备用）</small>':''}</span><span class="amount">${a.amount?num((a.action==='raise'?a.to:a.amount)/h.bb)+' BB':''}</span></div>`).join(''):'<p class="fine">发牌后显示行动记录</p>';
 }
@@ -205,15 +212,15 @@ function renderStep() {
   $('#villain-name').textContent=seatTypeLabel(current,1);
   $('#villain-position').textContent=position(1,h.button,h.stacks.length);
   $('#hero-position').textContent=position(0,h.button,h.stacks.length)+(s.folded?.[0]?' · 已弃牌':'');
-  $('#hero-cards').innerHTML=h.hole[0].map(c=>cardHTML(c)).join('');
+  $('#hero-cards').innerHTML=h.hole[0].map(c=>cardHTML(c,false,winningCards(h,0,s.done).includes(c))).join('');
   $('#reveal').disabled=!h.done;
-  $('#villain-cards').innerHTML=(h.done&&$('#reveal').checked?h.hole[1]:['??','??']).map(c=>cardHTML(c)).join('');
+  $('#villain-cards').innerHTML=(h.done&&$('#reveal').checked?h.hole[1]:['??','??']).map(c=>cardHTML(c,false,winningCards(h,1,s.done).includes(c))).join('');
   $('#hero-stack').textContent=num(s.stacks[0]/h.bb)+' BB';
   $('#villain-stack').textContent=num(s.stacks[1]/h.bb)+' BB';
-  $('#board').innerHTML=s.board.map(c=>cardHTML(c)).join('')+'<span class="card placeholder" aria-label="尚未发出"></span>'.repeat(5-s.board.length);
+  $('#board').innerHTML=s.board.map(c=>cardHTML(c,false,winningCards(h,undefined,s.done).includes(c))).join('')+'<span class="card placeholder" aria-label="尚未发出"></span>'.repeat(5-s.board.length);
   $('#pot').textContent=num((s.done?h.result.pot:s.pot)/h.bb)+' BB';
   $('#table-caption').textContent=s.done?`本手结束 · 你的净收益 ${signed(h.result.net[0]/h.bb)} BB`:`你已投入 ${num(s.bets[0]/h.bb)} BB · 对手 ${num(s.bets.slice(1).reduce((a,b)=>a+b,0)/h.bb)} BB`;
-  $('#replay-pots').hidden=!s.done;$('#replay-pots').textContent=s.done?potResults(h):'';
+  $('#replay-pots').hidden=!s.done;$('#replay-pots').innerHTML=s.done?settlementHTML(h,$('#reveal').checked):'';
   $('#turn-badge').textContent=s.done?'HAND COMPLETE':s.actor===null?'ALL-IN RUNOUT':s.actor===0?'轮到你行动':seatName(s.actor)+' 行动';
   $('#step').max=h.snapshots.length-1;$('#step').value=step;
   $('#step-label').textContent=`${step+1} / ${h.snapshots.length}`;
@@ -250,8 +257,90 @@ async function analyze() {
   } catch(e){if(version===analysisVersion)error(e.message);}
   finally {if(version===analysisVersion){$('#analyze').disabled=false;$('#analyze').textContent='重新分析';}}
 }
+function syncModelSelection(model){
+  const models=config.providers?.[$('#model-provider').value]?.models||[];
+  $('#model-selection').innerHTML=models.map(id=>`<option value="${escape(id)}">${escape(id)}</option>`).join('');
+  $('#model-selection').value=models.includes(model)?model:models[0]||'';
+}
+$('#model-provider').onchange=()=>{syncModelSelection();$('#model-form').oninput();};
+function renderProviders(){
+  $('#provider-workspace').hidden=!config.providers;
+  if(!config.providers)return;
+  if(selectedProvider&&!config.providers[selectedProvider])selectedProvider=null;
+  const p=config.providers[selectedProvider];
+  $('#provider-list').innerHTML=Object.entries(config.providers).map(([id,p])=>`<button class="provider-item ${id===selectedProvider?'selected':''}" data-provider="${escape(id)}" aria-pressed="${id===selectedProvider}"><b>${escape(p.name)}</b><small>${p.models.length} 个模型</small></button>`).join('')||'<p class="provider-empty">暂无供应商<br>点击新增，配置你的模型服务。</p>';
+  $('#provider-title').textContent=p?'供应商配置':'新增供应商';
+  $('#provider-name').value=p?.name||'';$('#provider-url').value=p?.base_url||'';$('#provider-key').value=p?.api_key||'';
+  $('#delete-provider').disabled=!p;
+  $('#fetch-models').disabled=!p;$('#manual-model').disabled=!p;
+  $('#add-model').disabled=!Object.values(config.providers).some(p=>p.models.length);
+  $('#manual-model-form').hidden=true;
+  $('#model-catalog').hidden=true;availableModels=[];providerDirty=false;
+  $('#provider-status').textContent='';$('#catalog-status').textContent='';
+  renderProviderModels();
+}
+function renderProviderModels(){
+  const p=config.providers?.[selectedProvider], query=$('#provider-model-search').value.trim().toLowerCase();
+  $('#provider-model-list').innerHTML=p?(p.models.filter(id=>id.toLowerCase().includes(query)).map(id=>`<div class="provider-model-row"><code>${escape(id)}</code><button class="quiet" data-remove-provider-model="${escape(id)}">移除</button></div>`).join('')||'<p class="provider-empty">暂无匹配模型，可获取列表或手动添加。</p>'):'<p class="provider-empty">请先保存供应商配置</p>';
+  $('#model-catalog-list').innerHTML=availableModels.filter(id=>id.toLowerCase().includes(query)).map(id=>`<div class="provider-model-row"><code>${escape(id)}</code><button class="secondary" data-select-provider-model="${escape(id)}" ${p?.models.includes(id)?'disabled':''}>${p?.models.includes(id)?'已添加':'添加'}</button></div>`).join('')||'<p class="provider-empty">没有匹配的模型</p>';
+}
+function canChangeSettings(){
+  if(settingsSaving||catalogLoading)return false;
+  if(settingsDirty||providerDirty){$('#settings-status').textContent='请先保存或取消当前修改。';return false;}
+  return true;
+}
+function selectProvider(id){
+  if(!canChangeSettings())return;
+  selectedProvider=id;renderProviders();
+}
+async function saveProviderChange(next){
+  settingsSaving=true;
+  for(const el of $$('#provider-workspace button, #provider-workspace input'))el.disabled=true;
+  try{config=(await api('/api/config',next)).config;renderSettings();}
+  finally{settingsSaving=false;for(const el of $$('#provider-workspace button, #provider-workspace input'))el.disabled=false;$('#delete-provider').disabled=!config.providers[selectedProvider];$('#fetch-models').disabled=!config.providers[selectedProvider];$('#manual-model').disabled=!config.providers[selectedProvider];renderProviderModels();}
+}
+$('#add-provider').onclick=()=>selectProvider(null);
+$('#cancel-provider').onclick=()=>{if(!settingsSaving&&!catalogLoading)renderProviders();};
+$('#provider-form').oninput=()=>{providerDirty=true;$('#provider-status').textContent='有未保存的修改';};
+$('#provider-form').onsubmit=async e=>{
+  e.preventDefault();if(settingsSaving||catalogLoading)return;
+  if(settingsDirty){$('#provider-status').textContent='请先保存或取消对手修改。';return;}
+  const id=selectedProvider||Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join(''), previous=selectedProvider;
+  const p={name:$('#provider-name').value.trim(),base_url:$('#provider-url').value.trim().replace(/\/+$/,''),api_key:$('#provider-key').value.trim(),models:config.providers[id]?.models||[]};
+  try{selectedProvider=id;await saveProviderChange({...config,providers:{...config.providers,[id]:p}});$('#provider-status').textContent='供应商已保存，可以选择模型。';}
+  catch(e){selectedProvider=previous;$('#provider-status').textContent='未保存：'+e.message;}
+};
+$('#delete-provider').onclick=async()=>{
+  if(!canChangeSettings()||!selectedProvider)return;
+  const next=structuredClone(config);delete next.providers[selectedProvider];
+  try{await saveProviderChange(next);$('#provider-status').textContent='供应商已删除。';}catch(e){$('#provider-status').textContent=e.message;}
+};
+$('#provider-model-search').oninput=renderProviderModels;
+$('#fetch-models').onclick=async()=>{
+  if(!canChangeSettings()||!selectedProvider)return;
+  const id=selectedProvider;catalogLoading=true;$('#fetch-models').disabled=true;$('#catalog-status').textContent='正在获取模型列表…';
+  try{const data=await api('/api/providers/'+encodeURIComponent(id)+'/models');availableModels=data.models;$('#model-catalog').hidden=false;renderProviderModels();$('#catalog-status').textContent=`已获取 ${data.models.length} 个模型，请选择需要的模型。`;}
+  catch(e){$('#catalog-status').textContent='获取失败：'+e.message+'。可以手动添加模型 ID。';}
+  finally{catalogLoading=false;$('#fetch-models').disabled=false;}
+};
+$('#manual-model').onclick=()=>{if(canChangeSettings()){$('#manual-model-form').hidden=false;$('#manual-model-id').value='';$('#manual-model-id').focus();}};
+$('#cancel-manual-model').onclick=()=>{if(!settingsSaving)$('#manual-model-form').hidden=true;};
+async function changeProviderModel(model,remove=false){
+  if(!canChangeSettings()||!selectedProvider)return;
+  const next=structuredClone(config), models=next.providers[selectedProvider].models;
+  if(!model.trim())throw Error('模型 ID 不能为空');
+  if(remove)next.providers[selectedProvider].models=models.filter(id=>id!==model);
+  else if(models.includes(model))throw Error('模型已经添加');
+  else models.push(model);
+  const catalog=availableModels, catalogVisible=!$('#model-catalog').hidden;
+  await saveProviderChange(next);
+  availableModels=catalog;$('#model-catalog').hidden=!catalogVisible;renderProviderModels();
+  $('#catalog-status').textContent=remove?'模型已移除。':'模型已保存，可在下方添加对手并选择此模型。';
+}
+$('#manual-model-form').onsubmit=async e=>{e.preventDefault();try{await changeProviderModel($('#manual-model-id').value.trim());}catch(e){$('#catalog-status').textContent=e.message;}};
 function renderSettings(){
   settingsDirty=false;
+  renderProviders();
   $('#model-panel').hidden=true;
   $('#advanced-config').hidden=false;
   $('#config-editor').value=JSON.stringify(config,null,2);
@@ -260,11 +349,22 @@ function renderSettings(){
 }
 function editModel(key=null){
   if(settingsSaving)return;
-  if(settingsDirty){$('#settings-status').textContent='请先保存当前修改，或取消模型编辑后再切换。';return;}
+  if(settingsDirty||providerDirty){$('#settings-status').textContent='请先保存当前修改，或取消模型编辑后再切换。';return;}
   editingModel=key;
   const p=key===null ? {name:'',provider:'openai-compatible',base_url:'https://api.deepseek.com',model:'',api_key_env:'',timeout_seconds:30,parameters:{max_tokens:800},strategy:strategyPresets.gto[1]} : config.opponents[key];
-  const baseline=p.provider==='baseline';
   $('#model-form').reset();
+  const baseline=p.provider==='baseline';
+  const account=Boolean(config.providers);
+  if(key===null&&account&&!Object.values(config.providers).some(p=>p.models.length)){ $('#settings-status').textContent='请先保存供应商并添加模型。';return; }
+  $('#model-url-label').hidden=account;$('#model-url').disabled=account;
+  $('#model-text-label').hidden=account;$('#model-model').disabled=account;
+  $('#model-provider-label').hidden=!account;$('#model-selection-label').hidden=!account;
+  $('#model-provider').disabled=!account;$('#model-selection').disabled=!account;$('#model-selection').required=account;
+  if(account){
+    $('#model-provider').innerHTML=Object.entries(config.providers).map(([id,p])=>`<option value="${escape(id)}">${escape(p.name)}</option>`).join('');
+    $('#model-provider').value=p.provider_id||(config.providers[selectedProvider]?.models.length?selectedProvider:null)||Object.keys(config.providers).find(id=>config.providers[id].models.length)||'';
+    syncModelSelection(p.model);
+  }
   for(const [field,value] of Object.entries({id:key||'',name:p.name,url:p.base_url||'',model:p.model||'','key-env':p.api_key_env||'',timeout:p.timeout_seconds||30,strategy:p.strategy,parameters:JSON.stringify(p.parameters||{},null,2)})) $('#model-'+field).value=value;
   $('#model-id').readOnly=key!==null;
   $('#model-default').checked=config.default_opponent===key;
@@ -275,7 +375,7 @@ function editModel(key=null){
   $('#strategy-preset').disabled=baseline;
   syncStrategyPreset();
   $('#model-advanced').hidden=baseline;$('#model-advanced').open=false;
-  $('#model-title').textContent=key===null?'添加模型':'配置 '+p.name;
+  $('#model-title').textContent=key===null?'添加对手':'配置 '+p.name;
   $('#model-status').textContent='';$('#settings-status').textContent='';
   $('#advanced-config').hidden=true;$('#model-panel').hidden=false;
   $('#model-panel').scrollIntoView({block:'start'});
@@ -295,11 +395,12 @@ $('#strategy-preset').onchange=()=>{
 };
 $('#model-strategy').oninput=syncStrategyPreset;
 $('#add-model').onclick=()=>editModel();
-$('#cancel-model').onclick=()=>{if(!settingsSaving){renderSettings();$('#settings-status').textContent='已取消，配置未修改。';}};
+$('#cancel-model').onclick=()=>{if(!settingsSaving){if(providerDirty){settingsDirty=false;$('#model-panel').hidden=true;$('#advanced-config').hidden=false;}else renderSettings();$('#settings-status').textContent='已取消，配置未修改。';}};
 $('#model-form').oninput=()=>{settingsDirty=true;$('#model-status').textContent='有未保存的修改';};
 $('#config-editor').oninput=()=>{settingsDirty=true;$('#config-status').textContent='有未保存的修改';};
 $('#model-form').onsubmit=async e=>{
   e.preventDefault();if(settingsSaving)return;
+  if(providerDirty){$('#model-status').textContent='请先保存或取消供应商修改。';return;}
   const status=$('#model-status');status.className='';status.textContent='保存中…';
   try {
     const value=id=>$('#model-'+id).value.trim(), id=value('id');
@@ -307,7 +408,9 @@ $('#model-form').onsubmit=async e=>{
     const p=editingModel===null?{provider:'openai-compatible'}:structuredClone(config.opponents[editingModel]);
     p.name=value('name');p.strategy=value('strategy');
     if(p.provider!=='baseline'){
-      Object.assign(p,{base_url:value('url'),model:value('model'),api_key_env:'',timeout_seconds:Number(value('timeout')),parameters:JSON.parse(value('parameters'))});
+      Object.assign(p,{timeout_seconds:Number(value('timeout')),parameters:JSON.parse(value('parameters'))});
+      if(config.providers)Object.assign(p,{provider_id:$('#model-provider').value,model:$('#model-selection').value});
+      else Object.assign(p,{base_url:value('url'),model:value('model'),api_key_env:''});
     }
     const next={...config,opponents:{...config.opponents,[id]:p},default_opponent:$('#model-default').checked?id:config.default_opponent};
     settingsSaving=true;$('#save-model').disabled=true;$('#cancel-model').disabled=true;
@@ -315,7 +418,7 @@ $('#model-form').onsubmit=async e=>{
     for(const fieldset of $$('#model-form fieldset'))fieldset.disabled=true;
     $('#model-parameters').disabled=true;
     config=(await api('/api/config',next)).config;renderSettings();
-    $('#settings-status').textContent=`已保存「${p.name}」。${next.default_opponent===id?'直接输入 riverhush 即可使用。':`启动命令：riverhush --opponent ${id}`}`;
+    $('#settings-status').textContent=`已保存「${p.name}」。网页和账号 CLI 新对局将使用此配置。`;
   }catch(e){status.textContent='未保存：'+e.message;status.className='negative';}
   finally{
     settingsSaving=false;$('#save-model').disabled=false;$('#cancel-model').disabled=false;
@@ -358,6 +461,9 @@ async function refresh(){
 function safely(fn){return async(...args)=>{try{await fn(...args);}catch(e){error(e.message);}};}
 document.addEventListener('click',safely(async e=>{
   const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.provider)selectProvider(b.dataset.provider);
+  if(b.dataset.selectProviderModel)await changeProviderModel(b.dataset.selectProviderModel);
+  if(b.dataset.removeProviderModel)await changeProviderModel(b.dataset.removeProviderModel,true);
   if(b.dataset.playAction)await playRequest('action',{action:b.dataset.playAction});
   if(b.dataset.editModel)editModel(b.dataset.editModel);
   if(b.dataset.page)await navigate(b.dataset.page);
@@ -390,6 +496,7 @@ $('#bookmark').onclick=safely(async()=>{
 $('#calc-pot').oninput=calculate;$('#calc-call').oninput=calculate;
 $('#config-form').onsubmit=async e=>{
   e.preventDefault();if(settingsSaving)return;settingsSaving=true;
+  if(providerDirty){settingsSaving=false;$('#config-status').textContent='请先保存或取消供应商修改。';return;}
   const status=$('#config-status');status.textContent='保存中…';$('#config-editor').disabled=true;$('#config-form button').disabled=true;
   try{const next=JSON.parse($('#config-editor').value);config=(await api('/api/config',next)).config;draftPlayerTypes=null;$('#play-players').value=config.players;renderSettings();status.textContent='已保存。新的 CLI 和网页对局会使用此配置。';status.className='positive';}
   catch(e){status.textContent='未保存：'+e.message;status.className='negative';}
@@ -401,7 +508,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='ArrowRight'){e.preventDefault();stopPlay();setStep(step+1);}
   if(e.code==='Space'){e.preventDefault();togglePlay();}
 });
-window.addEventListener('beforeunload',e=>{if(noteDirty||settingsDirty||settingsSaving){e.preventDefault();e.returnValue='';}});
+window.addEventListener('beforeunload',e=>{if(noteDirty||settingsDirty||providerDirty||settingsSaving){e.preventDefault();e.returnValue='';}});
 $('#logout').onclick=async()=>{
   try {
     const response=await fetch('/api/auth/logout',{method:'POST',headers:{'X-Riverhush-Auth':'1'}});
@@ -411,7 +518,7 @@ $('#logout').onclick=async()=>{
 };
 (async()=>{
   try{
-    const data=await api('/api/bootstrap');({config,token,hands}=data);strategyPresets=data.strategies;$('#account-name').textContent=data.user?.username||'';
+    const data=await api('/api/bootstrap');({config,token,hands}=data);selectedProvider=Object.keys(config.providers||{})[0]||null;strategyPresets=data.strategies;$('#account-name').textContent=data.user?.username||'';
     source=hands.some(h=>!h.demo)?'real':hands.some(h=>h.demo)?'demo':'real';
     stats();listHands();renderSettings();
     await refreshPlay();
