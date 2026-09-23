@@ -340,6 +340,7 @@ async function changeProviderModel(model,remove=false){
 $('#manual-model-form').onsubmit=async e=>{e.preventDefault();try{await changeProviderModel($('#manual-model-id').value.trim());}catch(e){$('#catalog-status').textContent=e.message;}};
 function renderSettings(){
   settingsDirty=false;
+  $('#cli-language').value=config.language||'zh';
   renderProviders();
   $('#model-panel').hidden=true;
   $('#advanced-config').hidden=false;
@@ -347,6 +348,16 @@ function renderSettings(){
   $('#model-cards').innerHTML=Object.entries(config.opponents).map(([key,p])=>`<article class="panel model-card"><span class="tag">${config.default_opponent===key?'默认对手':p.provider==='baseline'?'离线可用':'LLM 对手'}</span><h2>${escape(p.name)}</h2><code>${escape(p.model||'本地平衡启发式')} / ${escape(key)}</code><p>${escape(p.strategy)}</p><div class="heading-actions"><button class="secondary" data-edit-model="${escape(key)}">配置对手</button><button class="quiet" data-delete-model="${escape(key)}" aria-label="删除对手 ${escape(p.name)}">删除对手</button></div></article>`).join('');
   renderPlay();
 }
+$('#cli-language').onchange=async()=>{
+  const select=$('#cli-language'), status=$('#cli-language-status');
+  if(!canChangeSettings()){select.value=config.language;status.textContent='请先完成保存或取消当前修改，再切换语言。';return;}
+  settingsSaving=true;select.disabled=true;status.textContent='保存中…';
+  try{
+    config=(await api('/api/config',{...config,language:select.value})).config;
+    renderSettings();status.textContent='已保存，下次启动 CLI 时生效。';
+  }catch(e){select.value=config.language;status.textContent='未保存：'+e.message;}
+  finally{settingsSaving=false;select.disabled=false;}
+};
 async function deleteModel(key){
   if(!canChangeSettings()||!Object.hasOwn(config.opponents,key))return;
   const status=$('#settings-status'), remaining=Object.keys(config.opponents).filter(id=>id!==key);

@@ -71,6 +71,12 @@ test('web model form adds, edits, selects default and retains valid config on er
   assert.equal(element('#strategy-preset').disabled,true);
   element('#model-default').checked=true;await submit();assert.equal(saved.default_opponent,'practice');
   assert.deepEqual(saved.opponents.practice,DEFAULT_CONFIG.opponents.practice);
+  const beforeLanguage=structuredClone(saved);
+  assert.equal(element('#cli-language').value,'zh');
+  element('#cli-language').value='en';await element('#cli-language').onchange();
+  assert.deepEqual(saved,{...beforeLanguage,language:'en'});
+  element('#cli-language').value='zh';await element('#cli-language').onchange();
+  assert.deepEqual(saved,beforeLanguage);
 });
 
 test('account form saves providers before models, selects discovered models, and retains edits on errors', async () => {
@@ -155,4 +161,17 @@ test('account form saves providers before models, selects discovered models, and
   assert.deepEqual(saved.providers, providers);
   await vm.runInContext("deleteModel('practice')", context);
   assert.match(element('#settings-status').textContent, /至少/); assert.ok(saved.opponents.practice);
+  const beforeLanguage=structuredClone(saved);
+  element('#cli-language').value='en';await element('#cli-language').onchange();
+  assert.deepEqual(saved,{...beforeLanguage,language:'en'});
+  vm.runInContext('renderSettings()',context);assert.equal(element('#cli-language').value,'en');
+  saveError=true;element('#cli-language').value='zh';await element('#cli-language').onchange();
+  assert.equal(saved.language,'en');assert.equal(element('#cli-language').value,'en');
+  assert.match(element('#cli-language-status').textContent,/未保存/);assert.equal(element('#cli-language').disabled,false);
+  saveError=false;element('#provider-form').oninput();
+  element('#cli-language').value='zh';await element('#cli-language').onchange();
+  assert.equal(saved.language,'en');assert.equal(element('#cli-language').value,'en');
+  assert.match(element('#cli-language-status').textContent,/取消当前修改/);
+  element('#cancel-provider').onclick();element('#cli-language').value='zh';await element('#cli-language').onchange();
+  assert.deepEqual(saved,beforeLanguage);
 });
