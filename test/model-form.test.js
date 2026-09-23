@@ -81,16 +81,17 @@ test('account form saves providers before models, selects discovered models, and
     if (!elements.has(selector)) elements.set(selector, { get value(){return this._value||''}, set value(v){this._value=String(v)}, textContent: '', innerHTML: '', hidden: false, disabled: false, checked: false, reset(){}, focus(){}, scrollIntoView(){} });
     return elements.get(selector);
   };
-  let saved = { ...structuredClone(DEFAULT_CONFIG), providers: {} }, writes = 0, discoveryError = false;
+  let saved = { ...structuredClone(DEFAULT_CONFIG), providers: {} }, writes = 0, discoveryError = false, confirmed = false, activeRecord = null, saveError = false;
   saved.opponents = { practice: saved.opponents.practice };
   const context = vm.createContext({
-    document: { querySelector: element, querySelectorAll: () => [], addEventListener(){} }, window: { addEventListener(){} },
+    document: { querySelector: element, querySelectorAll: () => [], addEventListener(){} }, window: { addEventListener(){}, confirm: () => confirmed },
     structuredClone, setTimeout, clearTimeout, crypto: { getRandomValues: v => webcrypto.getRandomValues(v) },
     fetch: async (url, options) => {
       if (url === '/api/bootstrap') return { ok: true, json: async () => ({ config: publicConfig(saved), strategies: strategyPresets, hands: [], token: 'test' }) };
-      if (url === '/api/play') return { ok: true, json: async () => ({ record: null, busy: false }) };
+      if (url === '/api/play') return { ok: true, json: async () => ({ record: activeRecord, busy: false }) };
       if (url.endsWith('/models')) return { ok: !discoveryError, json: async () => discoveryError ? { error: '模型接口 HTTP 401' } : { models: ['alpha', 'beta'] } };
       assert.equal(url, '/api/config');
+      if (saveError) return { ok: false, json: async () => ({ error: '保存失败' }) };
       try {
         const next = JSON.parse(options.body);
         for (const [id,p] of Object.entries(next.providers)) if (p.api_key === '••••••••') p.api_key = saved.providers[id].api_key;
@@ -131,4 +132,27 @@ test('account form saves providers before models, selects discovered models, and
   element('#provider-url').value = 'http://external.example'; element('#provider-form').oninput(); await submit('#provider-form');
   assert.match(element('#provider-status').textContent, /未保存/); assert.equal(element('#provider-url').value, 'http://external.example');
   assert.equal(saved.providers[id].base_url, 'https://example.com/v1');
+  const remove = () => vm.runInContext("deleteModel('opponent')", context);
+  confirmed = true; await remove(); // Unsaved provider edits must be preserved.
+  assert.ok(saved.opponents.opponent);
+  element('#cancel-provider').onclick();
+  assert.match(element('#model-cards').innerHTML, /data-delete-model="opponent"/);
+  confirmed = false; await remove(); assert.ok(saved.opponents.opponent);
+  confirmed = true;
+  activeRecord = { opponent: 'practice', hand: { done: false }, seats: [{}, { opponent: 'opponent' }] };
+  await remove(); assert.match(element('#settings-status').textContent, /未完成/); assert.ok(saved.opponents.opponent);
+  activeRecord = { opponent: 'opponent', hand: { done: false } };
+  await remove(); assert.ok(saved.opponents.opponent);
+  activeRecord.hand.done = true;
+  saveError = true; await remove(); assert.match(element('#settings-status').textContent, /保存失败/); assert.ok(saved.opponents.opponent);
+  saveError = false;
+  vm.runInContext("config.player_types=['human','opponent','random'];draftPlayerTypes=['human','opponent','practice']", context);
+  const providers = structuredClone(saved.providers);
+  await remove();
+  assert.equal(saved.opponents.opponent, undefined); assert.equal(saved.default_opponent, 'practice');
+  assert.deepEqual(saved.player_types, ['human', 'profile', 'random']);
+  assert.equal(vm.runInContext('draftPlayerTypes[1]', context), 'profile');
+  assert.deepEqual(saved.providers, providers);
+  await vm.runInContext("deleteModel('practice')", context);
+  assert.match(element('#settings-status').textContent, /至少/); assert.ok(saved.opponents.practice);
 });

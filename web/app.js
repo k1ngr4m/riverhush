@@ -344,8 +344,29 @@ function renderSettings(){
   $('#model-panel').hidden=true;
   $('#advanced-config').hidden=false;
   $('#config-editor').value=JSON.stringify(config,null,2);
-  $('#model-cards').innerHTML=Object.entries(config.opponents).map(([key,p])=>`<article class="panel model-card"><span class="tag">${config.default_opponent===key?'默认对手':p.provider==='baseline'?'离线可用':'LLM 对手'}</span><h2>${escape(p.name)}</h2><code>${escape(p.model||'本地平衡启发式')} / ${escape(key)}</code><p>${escape(p.strategy)}</p><button class="secondary" data-edit-model="${escape(key)}">配置对手</button></article>`).join('');
+  $('#model-cards').innerHTML=Object.entries(config.opponents).map(([key,p])=>`<article class="panel model-card"><span class="tag">${config.default_opponent===key?'默认对手':p.provider==='baseline'?'离线可用':'LLM 对手'}</span><h2>${escape(p.name)}</h2><code>${escape(p.model||'本地平衡启发式')} / ${escape(key)}</code><p>${escape(p.strategy)}</p><div class="heading-actions"><button class="secondary" data-edit-model="${escape(key)}">配置对手</button><button class="quiet" data-delete-model="${escape(key)}" aria-label="删除对手 ${escape(p.name)}">删除对手</button></div></article>`).join('');
   renderPlay();
+}
+async function deleteModel(key){
+  if(!canChangeSettings()||!Object.hasOwn(config.opponents,key))return;
+  const status=$('#settings-status'), remaining=Object.keys(config.opponents).filter(id=>id!==key);
+  if(!remaining.length){status.textContent='至少需要保留一个对手。';return;}
+  const name=config.opponents[key].name, replacement=remaining[0];
+  const message=`删除对手「${name}」？历史对局会保留。`+(config.default_opponent===key?`默认对手将改为「${config.opponents[replacement].name}」。`:'')+'引用它的座位将改为使用默认对手。';
+  if(!window.confirm(message))return;
+  settingsSaving=true;
+  try{
+    const {record}=await api('/api/play');
+    if(record&&!record.hand.done&&(record.opponent===key||record.seats?.some(seat=>seat.opponent===key)))throw Error('未完成的对局正在使用此对手，请先完成对局再删除。');
+    const next=structuredClone(config);
+    delete next.opponents[key];
+    if(next.default_opponent===key)next.default_opponent=replacement;
+    if(Array.isArray(next.player_types))next.player_types=next.player_types.map((id,i)=>i>0&&id===key?'profile':id);
+    config=(await api('/api/config',next)).config;
+    if(draftPlayerTypes)draftPlayerTypes=draftPlayerTypes.map((id,i)=>i>0&&id===key?'profile':id);
+    renderSettings();status.textContent=`已删除对手「${name}」。`;
+  }catch(e){status.textContent='未删除：'+e.message;}
+  finally{settingsSaving=false;}
 }
 function editModel(key=null){
   if(settingsSaving)return;
@@ -466,6 +487,7 @@ document.addEventListener('click',safely(async e=>{
   if(b.dataset.removeProviderModel)await changeProviderModel(b.dataset.removeProviderModel,true);
   if(b.dataset.playAction)await playRequest('action',{action:b.dataset.playAction});
   if(b.dataset.editModel)editModel(b.dataset.editModel);
+  if(b.dataset.deleteModel)await deleteModel(b.dataset.deleteModel);
   if(b.dataset.page)await navigate(b.dataset.page);
   if(b.dataset.source){
     if(noteDirty)await saveNote();source=b.dataset.source;$('#filter').value='all';$('#search').value='';

@@ -282,7 +282,7 @@ dialog code { display: block; background: #101a13; border: 1px solid var(--line)
 
 /* Model configuration uses the same local form controls as the study tools. */
 .model-card { display: flex; flex-direction: column; align-items: flex-start }
-.model-card > button { margin-top: auto }
+.model-card > .heading-actions { margin-top: auto; flex-wrap: wrap }
 .model-card > p { padding-bottom: 22px }
 .settings-status { color: var(--accent); font-size: 13px; margin-bottom: 18px }
 .settings-status:empty { display: none }
