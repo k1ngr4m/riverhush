@@ -96,6 +96,21 @@
     <section id="page-settings" class="page" hidden>
       <div class="page-heading"><div><h1>模型与策略</h1><p>供应商与模型仅对当前账号生效。先保存供应商，再选择模型并配置对手。</p></div></div>
       <section class="panel config-panel"><div class="panel-heading"><h2>CLI 设置</h2></div><label for="cli-language">终端语言</label><select id="cli-language"><option value="zh">中文</option><option value="en">English（英文）</option></select><p class="fine">选择后自动保存，下次启动当前账号的 CLI 时生效。</p><p id="cli-language-status" role="status"></p></section>
+      <section class="panel config-panel">
+        <div class="panel-heading"><h2>Jev 决策助手</h2><span class="tag">CLI · help</span></div>
+        <p class="fine">轮到你行动时输入 help，发送你的手牌与公开牌局，获取建议；你仍需自行输入动作。网页账号配置请用 riverhush --user 用户名读取。</p>
+        <form id="jev-form">
+          <label class="check-label"><input id="jev-enabled" type="checkbox">启用 Jev 助手</label>
+          <fieldset id="jev-fields" class="model-fields"><legend>TypeSafe 连接</legend>
+            <label>API 基础地址<input id="jev-url" type="url" required maxlength="4000" placeholder="https://api.typesafe.ai/v1"><small>包含 /v1，不包含 /systemone。</small></label>
+            <label>模型 ID<input id="jev-model" required maxlength="4000" placeholder="jev-latest"></label>
+            <label>API Key<input id="jev-key" type="password" maxlength="4000" autocomplete="new-password"><small>已有密钥显示为圆点；清空并保存可删除。</small></label>
+            <label>超时（秒）<input id="jev-timeout" type="number" min="1" max="120" step="1" required></label>
+          </fieldset>
+          <div class="heading-actions"><button id="save-jev" class="primary">保存助手</button><button id="cancel-jev" type="button" class="secondary">取消</button></div>
+          <p id="jev-status" role="status"></p>
+        </form>
+      </section>
       <div id="provider-workspace" class="provider-workspace">
         <aside class="panel provider-sidebar"><div class="panel-heading"><h2>模型供应商</h2><button id="add-provider" class="secondary">＋ 新增</button></div><div id="provider-list"></div></aside>
         <div class="provider-detail panel">

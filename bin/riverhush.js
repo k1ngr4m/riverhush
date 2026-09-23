@@ -13,7 +13,7 @@ if (process.versions.node.split('.').map(Number)[0] < 24 ||
 }
 const { Hand, publicRecord, recordFor, nextRecord } = await import('../src/engine.js');
 const { seatProfile } = await import('../src/strategies.js');
-const { choose, baseline } = await import('../src/agents.js');
+const { choose, baseline, jevAdvice } = await import('../src/agents.js');
 // Keep Node's SQLite notice from interrupting the interactive prompt; retain all other warnings.
 const emitWarning = process.emitWarning;
 let storage;
@@ -42,6 +42,8 @@ function displayError(message) {
   const messages = {
     '当前不可执行这个动作': 'This action is not available',
     '未配置 API Key': 'API key is not configured',
+    '请先在 Web「模型与策略」配置 Jev 决策助手，并用 --user 用户名启动 CLI': 'Configure the Jev assistant in Web Model settings, then start CLI with --user username',
+    '只能在你的行动回合请求建议': 'Advice is only available on your turn',
     '模型超时、连接或响应校验失败': 'Model timeout, connection failure, or invalid response',
     '已有进程正在使用此牌库，请先退出另一场对局或网页服务': 'This database is in use; close the other game or web server first',
     '文件或锁已存在，未覆盖原文件。': 'File or lock already exists; nothing was overwritten.',
@@ -121,9 +123,18 @@ async function play(options, config, configFile, store) {
           const legal = h.legal();
           console.log(t(`本轮已投入 ${h.bets[0]}，待跟注 ${legal.call} 筹码（1 BB = ${h.bb} 筹码）`, `Street contribution ${h.bets[0]}, to call ${legal.call} chips (1 BB = ${h.bb} chips)`));
           if (legal.actions.includes('raise')) console.log(t(`加注总额 ${legal.raise_min}–${legal.raise_max} 筹码；r 12 表示本轮加到 12`, `Raise total ${legal.raise_min}–${legal.raise_max} chips; r 12 raises the street total to 12`));
-          console.log(t(`可用：${legal.actions.join(' / ')}；f 弃牌，x 过牌，c 跟注，r 数额 加注，a 全押，q 保存退出`, `Available: ${legal.actions.join(' / ')}; f fold, x check, c call, r amount raise, a all-in, q save and quit`));
+          console.log(t(`可用：${legal.actions.join(' / ')}；f 弃牌，x 过牌，c 跟注，r 数额 加注，a 全押，help 请求 Jev 建议，q 保存退出`, `Available: ${legal.actions.join(' / ')}; f fold, x check, c call, r amount raise, a all-in, help for Jev advice, q save and quit`));
           const value = await ask(t('你 > ', 'You > '));
           if (value === null || value.trim().toLowerCase() === 'q') { console.log(t('\n对局已保存。继续：riverhush --resume', '\nGame saved. Resume: riverhush --resume')); return; }
+          if (value.trim().toLowerCase() === 'help') {
+            console.log(t('Jev 正在分析…', 'Jev is analyzing…'));
+            try {
+              const advice = await jevAdvice(h, config.jev, Boolean(options.user));
+              console.log(t(`Jev 建议：${advice.action}${advice.amount !== null ? ' ' + advice.amount + '（本轮总投入筹码）' : ''} · 置信度 ${(advice.confidence * 100).toFixed(1)}%（不是胜率）`,
+                `Jev advice: ${advice.action}${advice.amount !== null ? ' ' + advice.amount + ' (total street chips)' : ''} · Confidence ${(advice.confidence * 100).toFixed(1)}% (not win probability)`));
+            } catch (e) { console.log(t('Jev 建议不可用：', 'Jev advice unavailable: ') + displayError(e.message)); }
+            continue;
+          }
           try { decision = parseAction(value, h); } catch (e) { console.log(t(`输入无效：${displayError(e.message)}`, `Invalid input: ${displayError(e.message)}`)); continue; }
         } else {
           console.log(t(`AI ${h.actor} · ${record.seats?.[h.actor]?.label || profile.name} 思考中…`, `AI ${h.actor} · ${record.seats?.[h.actor]?.label || profile.name} thinking…`)); decision = await choose(h, seatProfile(record, config.opponents, h.actor));
@@ -188,7 +199,7 @@ async function main() {
   } });
   if (values.version) { console.log('riverhush ' + JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version); return; }
   if (values.help) {
-    console.log(`听河 · Riverhush · CLI 德州与本地复盘\n\nriverhush                         在终端与默认模型对战\nriverhush --opponent deepseek      选择对手\nriverhush --resume                 继续已保存对局\nriverhush web                     启动并打开网页对局与复盘\nriverhush web --port 8090          指定端口\nriverhush web --no-open            只启动服务\nriverhush web --foreground         跳过 systemd，临时前台运行\nriverhush models                  列出对手\nriverhush demo --hands 12          生成演示数据\nriverhush export hands.json        导出记录（不会覆盖已有文件）\nriverhush migrate /旧项目目录      导入旧配置和数据库\n\n选项：--user 用户名（使用对应网页账号数据）、--new-session（重置筹码开新桌）、--players 6（2–9 人）、--hands 20、--home /数据目录\n数据默认保存在 ~/.riverhush，可用 RIVERHUSH_HOME 覆盖。`); return;
+    console.log(`听河 · Riverhush · CLI 德州与本地复盘\n\nriverhush                         在终端与默认模型对战\nriverhush --opponent deepseek      选择对手\nriverhush --resume                 继续已保存对局\nriverhush web                     启动并打开网页对局与复盘\nriverhush web --port 8090          指定端口\nriverhush web --no-open            只启动服务\nriverhush web --foreground         跳过 systemd，临时前台运行\nriverhush models                  列出对手\nriverhush demo --hands 12          生成演示数据\nriverhush export hands.json        导出记录（不会覆盖已有文件）\nriverhush migrate /旧项目目录      导入旧配置和数据库\n\n选项：--user 用户名（使用对应网页账号数据）、--new-session（重置筹码开新桌）、--players 6（2–9 人）、--hands 20、--home /数据目录\n数据默认保存在 ~/.riverhush，可用 RIVERHUSH_HOME 覆盖。\n对局中输入 help 调用 Jev 决策助手；请先在网页「模型与策略」配置，并用 --user 用户名启动 CLI。`); return;
   }
   const command = positionals[0] || 'play';
   if (!['play', 'web', 'models', 'demo', 'export', 'migrate'].includes(command)) throw Error('未知命令，使用 riverhush --help');

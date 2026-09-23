@@ -11,6 +11,7 @@ export const DEFAULT_CONFIG = JSON.parse(fs.readFileSync(path.join(ROOT, 'config
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v, max = 4000) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 export function validateConfig(c) {
+  if (object(c) && !Object.hasOwn(c, 'jev')) c.jev = null;
   if (object(c) && !Object.hasOwn(c, 'language')) c.language = 'zh';
   if (object(c) && !['zh', 'en'].includes(c.language)) throw Error('language 必须为 zh 或 en / language must be zh or en');
   if (object(c) && !Object.hasOwn(c, 'player_types')) c.player_types = ['human'];
@@ -24,7 +25,12 @@ export function validateConfig(c) {
   if (!object(c.opponents) || Object.keys(c.opponents).length < 1 || Object.keys(c.opponents).length > 20) throw Error('请配置 1–20 个对手');
   validatePlayerTypes(c.player_types, c.opponents);
   if (typeof c.default_opponent !== 'string' || !Object.hasOwn(c.opponents, c.default_opponent)) throw Error('默认对手不存在');
-  for (const [id, p] of Object.entries(c.opponents)) {
+  const profiles = Object.entries(c.opponents);
+  if (c.jev !== null) {
+    if (!object(c.jev) || Object.keys(c.jev).some(k => !['base_url', 'model', 'api_key', 'api_key_env', 'timeout_seconds'].includes(k))) throw Error('Jev 配置字段无效');
+    profiles.push(['jev', { ...c.jev, name: 'Jev', provider: 'openai-compatible', strategy: 'CLI advice', parameters: {} }]);
+  }
+  for (const [id, p] of profiles) {
     if (!/^[a-zA-Z0-9_-]{1,40}$/.test(id) || !object(p)) throw Error('对手标识仅支持字母、数字、横线和下划线');
     if (!['baseline', 'openai-compatible'].includes(p.provider)) throw Error('provider 必须是 baseline 或 openai-compatible');
     const fields = ['name', 'provider', 'strategy'];

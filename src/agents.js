@@ -135,6 +135,43 @@ export async function choose(hand, profile) {
     return { ...baseline(view, { type: profile.type || 'profile' }), source: 'fallback', error, latency_ms: Date.now() - started };
   }
 }
+export async function jevAdvice(hand, profile, accountMode = false) {
+  if (!profile) throw Error('请先在 Web「模型与策略」配置 Jev 决策助手，并用 --user 用户名启动 CLI');
+  if (hand.done || hand.actor !== 0) throw Error('只能在你的行动回合请求建议');
+  const key = ((!accountMode && process.env[profile.api_key_env]) || profile.api_key || '').trim();
+  if (!key) throw Error('未配置 API Key');
+  const view = hand.view(0), { legal } = view;
+  const choices = Object.fromEntries(legal.actions.filter(a => a !== 'raise').map(action => [action, { action, amount: null }]));
+  if (legal.actions.includes('raise')) {
+    // ponytail: a small sizing menu; add more candidates if decision quality warrants it.
+    const sizes = [legal.raise_min, ...[0.5, 1].map(f => Math.round(view.bets[0] + legal.call + (view.pot + legal.call) * f)), legal.raise_max];
+    for (const size of sizes) {
+      const amount = Math.min(legal.raise_max, Math.max(legal.raise_min, size));
+      choices['raise_' + amount] = { action: 'raise', amount };
+    }
+  }
+  const criteria = Object.fromEntries(Object.entries(choices).map(([id, d]) => [id,
+    d.action === 'raise' ? `Raise to ${d.amount} total chips this street (not an increment).` : d.action === 'call' ? `Call ${legal.call} chips.` : d.action]));
+  try {
+    const result = await chatRequest(profile.base_url.replace(/\/+$/, '') + '/systemone', {
+      model: profile.model, state: JSON.stringify(view), questions: { action: {
+        type: 'choice', instructions: 'Choose the best available action for seat 0 in no-limit Texas Hold’em, using only the visible state. Consider position, pot odds, effective stacks, public betting history and remaining opponents. All amounts are integer chips. Other seats are independent opponents.', criteria,
+      } },
+    }, key, profile.timeout_seconds, accountMode);
+    const answer = result?.answers?.action;
+    const probability = n => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
+    if (answer?.type !== 'choice' || !Object.hasOwn(choices, answer.choice) || !probability(answer.confidence) ||
+        !answer.probabilities || Object.keys(answer.probabilities).length !== Object.keys(choices).length ||
+        Object.keys(choices).some(id => !probability(answer.probabilities[id])) ||
+        Math.abs(Object.values(answer.probabilities).reduce((a, b) => a + b, 0) - 1) > 0.02) throw Error('Invalid Jev response');
+    const decision = choices[answer.choice];
+    hand.validate(decision.action, decision.amount);
+    return { ...decision, confidence: answer.confidence };
+  } catch (e) {
+    throw Error(/^模型接口 HTTP \d+$/.test(e.message) ? e.message : '模型超时、连接或响应校验失败');
+  }
+}
+
 export function review(hand, step) {
   if (!hand.done) throw Error('对局结束后才能生成复盘建议');
   if (!Number.isInteger(step) || step < 0 || step >= hand.snapshots.length) throw Error('节点不存在');

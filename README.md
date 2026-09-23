@@ -250,6 +250,28 @@ DeepSeek 模板使用 `https://api.deepseek.com` 和 `deepseek-flash`。在 `~/.
 
 **偏 GTO 是策略倾向，不是精确均衡保证。** `practice` 使用固定平衡启发式，其文字策略字段仅作说明。复盘权益使用均匀随机对手范围，不能代替求解器。
 
+## CLI 的 Jev 决策助手
+
+在网页「模型与策略 → Jev 决策助手」启用助手，填写 TypeSafe API Key 并保存。默认基础地址为 `https://api.typesafe.ai/v1`，模型为 `jev-latest`。
+
+使用同一网页账号启动终端：`riverhush --user 用户名`（续局加 `--resume`；自定义数据目录需使用同一个 `--home`）。配置在 CLI 启动时读取，修改后需重新启动。轮到你行动时输入 `help`，即可获取推荐动作与置信度，然后自行输入动作继续。
+
+请求只发送你的手牌、公共牌、公开下注历史和合法动作，不发送对手底牌或牌堆。加注建议从最小加注、半池、满池和全押的合法候选中选择，数额表示本轮总投入筹码。置信度不是胜率，也不是 GTO 保证。未配置、超时或接口错误会显示提示，牌局保持原状。
+
+不使用网页账号时，可在本地配置中填写 `jev`：
+
+```json
+"jev": {
+  "base_url": "https://api.typesafe.ai/v1",
+  "model": "jev-latest",
+  "api_key": "",
+  "api_key_env": "TYPESAFE_API_KEY",
+  "timeout_seconds": 30
+}
+```
+
+本地密钥优先从所指定的环境变量读取；网页账号使用表单保存的密钥。`"jev": null` 禁用助手。接口采用 [TypeSafe System One 协议](https://docs.typesafe.ai/introduction/quickstart)。
+
 ## 网页对局与复盘
 
 ```sh

@@ -1,4 +1,5 @@
 {
+  "jev": null,
   "language": "zh",
   "database": "data/poker.sqlite3",
   "stack_bb": 125,

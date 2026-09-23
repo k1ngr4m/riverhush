@@ -77,6 +77,23 @@ test('web model form adds, edits, selects default and retains valid config on er
   assert.deepEqual(saved,{...beforeLanguage,language:'en'});
   element('#cli-language').value='zh';await element('#cli-language').onchange();
   assert.deepEqual(saved,beforeLanguage);
+  element('#jev-enabled').checked=true;element('#jev-enabled').onchange();
+  assert.equal(element('#jev-fields').disabled,false);
+  element('#jev-key').value='jev-test-key';
+  await element('#jev-form').onsubmit({preventDefault(){}});
+  assert.equal(saved.jev.model,'jev-latest');assert.equal(saved.jev.api_key,'jev-test-key');
+  assert.equal(element('#jev-key').value,'••••••••');
+  const previousJev=structuredClone(saved.jev);
+  element('#jev-url').value='http://remote.example';element('#jev-form').oninput();
+  element('#cli-language').value='en';await element('#cli-language').onchange();
+  assert.equal(saved.language,'zh');
+  await element('#jev-form').onsubmit({preventDefault(){}});
+  assert.match(element('#jev-status').textContent,/未保存/);assert.deepEqual(saved.jev,previousJev);
+  assert.equal(element('#jev-url').value,'http://remote.example');
+  element('#cancel-jev').onclick();assert.equal(element('#jev-url').value,previousJev.base_url);
+  element('#jev-enabled').checked=false;element('#jev-enabled').onchange();
+  await element('#jev-form').onsubmit({preventDefault(){}});assert.equal(saved.jev,null);
+
 });
 
 test('account form saves providers before models, selects discovered models, and retains edits on errors', async () => {

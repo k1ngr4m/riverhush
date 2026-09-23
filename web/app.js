@@ -10,6 +10,7 @@ let strategyPresets = {}, draftPlayerTypes = null;
 let hands = [], config = {}, token = '', current = null, step = 0, source = 'real', timer = null, page = 'play';
 let selectVersion = 0, analysisVersion = 0, rangeData = [], noteDirty = false;
 let selectedProvider = null, providerDirty = false, availableModels = [], catalogLoading = false;
+let jevDirty = false;
 let editingModel = null, settingsDirty = false, settingsSaving = false;
 let live = null, liveBusy = false, liveSending = false, liveLoaded = false, livePoll = null;
 const num = (n) => Number(n).toLocaleString('zh-CN',{maximumFractionDigits:1});
@@ -286,7 +287,7 @@ function renderProviderModels(){
 }
 function canChangeSettings(){
   if(settingsSaving||catalogLoading)return false;
-  if(settingsDirty||providerDirty){$('#settings-status').textContent='请先保存或取消当前修改。';return false;}
+  if(settingsDirty||providerDirty||jevDirty){$('#settings-status').textContent='请先保存或取消当前修改。';return false;}
   return true;
 }
 function selectProvider(id){
@@ -304,7 +305,7 @@ $('#cancel-provider').onclick=()=>{if(!settingsSaving&&!catalogLoading)renderPro
 $('#provider-form').oninput=()=>{providerDirty=true;$('#provider-status').textContent='有未保存的修改';};
 $('#provider-form').onsubmit=async e=>{
   e.preventDefault();if(settingsSaving||catalogLoading)return;
-  if(settingsDirty){$('#provider-status').textContent='请先保存或取消对手修改。';return;}
+  if(settingsDirty||jevDirty){$('#provider-status').textContent='请先保存或取消其他配置修改。';return;}
   const id=selectedProvider||Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join(''), previous=selectedProvider;
   const p={name:$('#provider-name').value.trim(),base_url:$('#provider-url').value.trim().replace(/\/+$/,''),api_key:$('#provider-key').value.trim(),models:config.providers[id]?.models||[]};
   try{selectedProvider=id;await saveProviderChange({...config,providers:{...config.providers,[id]:p}});$('#provider-status').textContent='供应商已保存，可以选择模型。';}
@@ -338,10 +339,35 @@ async function changeProviderModel(model,remove=false){
   $('#catalog-status').textContent=remove?'模型已移除。':'模型已保存，可在下方添加对手并选择此模型。';
 }
 $('#manual-model-form').onsubmit=async e=>{e.preventDefault();try{await changeProviderModel($('#manual-model-id').value.trim());}catch(e){$('#catalog-status').textContent=e.message;}};
+function renderJev(){
+  const p=config.jev;
+  $('#jev-enabled').checked=Boolean(p);$('#jev-fields').disabled=!p;
+  $('#jev-url').value=p?.base_url||'https://api.typesafe.ai/v1';
+  $('#jev-model').value=p?.model||'jev-latest';$('#jev-key').value=p?.api_key||'';
+  $('#jev-timeout').value=p?.timeout_seconds||30;jevDirty=false;
+}
+$('#jev-form').oninput=()=>{jevDirty=true;$('#jev-status').textContent='有未保存的修改';};
+$('#jev-enabled').onchange=()=>{$('#jev-fields').disabled=!$('#jev-enabled').checked;$('#jev-form').oninput();};
+$('#cancel-jev').onclick=()=>{if(!settingsSaving){renderJev();$('#jev-status').textContent='已取消';}};
+$('#jev-form').onsubmit=async e=>{
+  e.preventDefault();if(settingsSaving||catalogLoading)return;
+  const status=$('#jev-status');
+  if(settingsDirty||providerDirty){status.textContent='请先保存或取消其他配置修改。';return;}
+  const jev=$('#jev-enabled').checked?{
+    base_url:$('#jev-url').value.trim().replace(/\/+$/,''),model:$('#jev-model').value.trim(),
+    api_key:$('#jev-key').value.trim(),api_key_env:config.providers?'':config.jev?.api_key_env||'',timeout_seconds:Number($('#jev-timeout').value),
+  }:null;
+  settingsSaving=true;status.textContent='保存中…';
+  for(const el of $$('#jev-form input, #jev-form button'))el.disabled=true;
+  try{config=(await api('/api/config',{...config,jev})).config;jevDirty=false;renderSettings();status.textContent='已保存，下次启动 CLI 时生效。';}
+  catch(e){status.textContent='未保存：'+e.message;}
+  finally{settingsSaving=false;for(const el of $$('#jev-form input, #jev-form button'))el.disabled=false;$('#jev-fields').disabled=!$('#jev-enabled').checked;}
+};
 function renderSettings(){
   settingsDirty=false;
   $('#cli-language').value=config.language||'zh';
   renderProviders();
+  if(!jevDirty)renderJev();
   $('#model-panel').hidden=true;
   $('#advanced-config').hidden=false;
   $('#config-editor').value=JSON.stringify(config,null,2);
@@ -381,7 +407,7 @@ async function deleteModel(key){
 }
 function editModel(key=null){
   if(settingsSaving)return;
-  if(settingsDirty||providerDirty){$('#settings-status').textContent='请先保存当前修改，或取消模型编辑后再切换。';return;}
+  if(settingsDirty||providerDirty||jevDirty){$('#settings-status').textContent='请先保存当前修改，或取消模型编辑后再切换。';return;}
   editingModel=key;
   const p=key===null ? {name:'',provider:'openai-compatible',base_url:'https://api.deepseek.com',model:'',api_key_env:'',timeout_seconds:30,parameters:{max_tokens:800},strategy:strategyPresets.gto[1]} : config.opponents[key];
   $('#model-form').reset();
@@ -427,12 +453,12 @@ $('#strategy-preset').onchange=()=>{
 };
 $('#model-strategy').oninput=syncStrategyPreset;
 $('#add-model').onclick=()=>editModel();
-$('#cancel-model').onclick=()=>{if(!settingsSaving){if(providerDirty){settingsDirty=false;$('#model-panel').hidden=true;$('#advanced-config').hidden=false;}else renderSettings();$('#settings-status').textContent='已取消，配置未修改。';}};
+$('#cancel-model').onclick=()=>{if(!settingsSaving){if(providerDirty||jevDirty){settingsDirty=false;$('#model-panel').hidden=true;$('#advanced-config').hidden=false;}else renderSettings();$('#settings-status').textContent='已取消，配置未修改。';}};
 $('#model-form').oninput=()=>{settingsDirty=true;$('#model-status').textContent='有未保存的修改';};
 $('#config-editor').oninput=()=>{settingsDirty=true;$('#config-status').textContent='有未保存的修改';};
 $('#model-form').onsubmit=async e=>{
   e.preventDefault();if(settingsSaving)return;
-  if(providerDirty){$('#model-status').textContent='请先保存或取消供应商修改。';return;}
+  if(providerDirty||jevDirty){$('#model-status').textContent='请先保存或取消其他配置修改。';return;}
   const status=$('#model-status');status.className='';status.textContent='保存中…';
   try {
     const value=id=>$('#model-'+id).value.trim(), id=value('id');
@@ -529,7 +555,7 @@ $('#bookmark').onclick=safely(async()=>{
 $('#calc-pot').oninput=calculate;$('#calc-call').oninput=calculate;
 $('#config-form').onsubmit=async e=>{
   e.preventDefault();if(settingsSaving)return;settingsSaving=true;
-  if(providerDirty){settingsSaving=false;$('#config-status').textContent='请先保存或取消供应商修改。';return;}
+  if(providerDirty||jevDirty){settingsSaving=false;$('#config-status').textContent='请先保存或取消其他配置修改。';return;}
   const status=$('#config-status');status.textContent='保存中…';$('#config-editor').disabled=true;$('#config-form button').disabled=true;
   try{const next=JSON.parse($('#config-editor').value);config=(await api('/api/config',next)).config;draftPlayerTypes=null;$('#play-players').value=config.players;renderSettings();status.textContent='已保存。新的 CLI 和网页对局会使用此配置。';status.className='positive';}
   catch(e){status.textContent='未保存：'+e.message;status.className='negative';}
@@ -541,7 +567,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='ArrowRight'){e.preventDefault();stopPlay();setStep(step+1);}
   if(e.code==='Space'){e.preventDefault();togglePlay();}
 });
-window.addEventListener('beforeunload',e=>{if(noteDirty||settingsDirty||providerDirty||settingsSaving){e.preventDefault();e.returnValue='';}});
+window.addEventListener('beforeunload',e=>{if(noteDirty||settingsDirty||providerDirty||jevDirty||settingsSaving){e.preventDefault();e.returnValue='';}});
 $('#logout').onclick=async()=>{
   try {
     const response=await fetch('/api/auth/logout',{method:'POST',headers:{'X-Riverhush-Auth':'1'}});

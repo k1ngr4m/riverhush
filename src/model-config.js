@@ -8,6 +8,13 @@ const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const idOK = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,40}$/.test(id);
 export const HIDDEN_KEY = '••••••••';
 
+export function restoreJevKey(config, previous) {
+  if (config.jev?.api_key === HIDDEN_KEY) {
+    if (!previous.jev?.api_key) throw Error('Jev 没有可保留的密钥');
+    config.jev.api_key = previous.jev.api_key;
+  }
+}
+
 export function resolveModels(config) {
   if (!config.providers) return config;
   const result = structuredClone(config);
@@ -24,6 +31,8 @@ export function resolveModels(config) {
 
 export function validateModelConfig(config) {
   if (!object(config) || !object(config.providers) || !object(config.opponents)) throw Error('供应商或对手配置无效');
+  if (!Object.hasOwn(config, 'jev')) config.jev = null;
+  if (config.jev?.api_key_env) throw Error('账号 Jev 密钥请在表单中填写');
   if (Object.keys(config.providers).length > 100) throw Error('最多配置 100 个供应商');
   for (const [id, p] of Object.entries(config.providers)) {
     if (!idOK(id) || !object(p) || Object.keys(p).some(k => !['name', 'base_url', 'api_key', 'models'].includes(k))) throw Error('供应商配置无效');
@@ -110,6 +119,7 @@ export function saveAccountConfig(file, input) {
           p.api_key = previous.providers[id].api_key;
         }
       }
+      restoreJevKey(config, previous);
       validateModelConfig(config);
       db.prepare('UPDATE user_configs SET config=? WHERE user_id=?').run(JSON.stringify(config), userId);
       db.exec('COMMIT'); return config;

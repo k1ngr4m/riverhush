@@ -8,13 +8,14 @@ import { ROOT, Store, dbPath, loadConfig, saveConfig, profileFor, acquireLock } 
 
 import { Accounts, SESSION_SECONDS } from './accounts.js';
 
-import { HIDDEN_KEY, loadAccountConfig, saveAccountConfig, resolveModels } from './model-config.js';
+import { restoreJevKey, HIDDEN_KEY, loadAccountConfig, saveAccountConfig, resolveModels } from './model-config.js';
 
 import { strategyPresets, seatProfile } from './strategies.js';
 
 export function publicConfig(config) {
   const result = structuredClone(config);
   for (const p of Object.values(result.providers || result.opponents)) if (p.api_key) p.api_key = HIDDEN_KEY;
+  if (result.jev?.api_key) result.jev.api_key = HIDDEN_KEY;
   return result;
 }
 
@@ -146,6 +147,7 @@ export function createGameServer(store, configFile, { publicOrigin = '', account
               p.api_key = previous.opponents[id].api_key;
             }
           }
+          restoreJevKey(body, previous);
           saveConfig(configFile, body);
           send(200, { ok: true, config: publicConfig(body) }); return;
         } else { send(404, { error: '接口不存在' }); return; }
