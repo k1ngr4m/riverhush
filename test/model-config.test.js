@@ -158,16 +158,13 @@ test('LAN HTTP providers validate and work for both discovery and model decision
 });
 
 
-test('token limits accept provider-sized budgets and reject invalid numbers', () => {
+test('token parameter values are preserved for provider validation', () => {
   for (const key of ['max_tokens', 'max_completion_tokens']) {
     const config = migrateModelConfig(structuredClone(DEFAULT_CONFIG));
-    for (const value of [1, 16001, 65536, 384000]) {
+    for (const value of [1, 384000, 0, -1, 1.5, 'auto', null, true, [], {}]) {
       config.opponents.llm.parameters = { [key]: value };
-      assert.equal(validateModelConfig(config), config);
-    }
-    for (const value of [0, -1, 1.5, '65536', null, true, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
-      config.opponents.llm.parameters = { [key]: value };
-      assert.throws(() => validateModelConfig(config), /须为正整数/);
+      validateModelConfig(config);
+      assert.deepEqual(JSON.parse(JSON.stringify(resolveModels(config))).opponents.llm.parameters, { [key]: value });
     }
   }
 });

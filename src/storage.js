@@ -51,7 +51,6 @@ export function validateConfig(c) {
     if (!Number.isInteger(p.timeout_seconds) || p.timeout_seconds < 1 || p.timeout_seconds > 120) throw Error('超时须为 1–120 秒');
     const params = p.parameters;
     if (!object(params) || Object.keys(params).some(k => !['temperature', 'max_tokens', 'max_completion_tokens', 'reasoning_effort', 'thinking', 'response_format'].includes(k))) throw Error('parameters 含未知字段');
-    for (const key of ['max_tokens', 'max_completion_tokens']) if (Object.hasOwn(params, key) && (!Number.isSafeInteger(params[key]) || params[key] < 1)) throw Error(`${key} 须为正整数`);
     if ('max_tokens' in params && 'max_completion_tokens' in params) throw Error('两种 token 上限只能选一种');
     if ('temperature' in params && (typeof params.temperature !== 'number' || !Number.isFinite(params.temperature) || params.temperature < 0 || params.temperature > 2)) throw Error('temperature 须为 0–2 的数字');
     if ('reasoning_effort' in params && !['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(params.reasoning_effort)) throw Error('reasoning_effort 无效');

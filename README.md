@@ -234,7 +234,7 @@ riverhush models
 - `api_key`：可直接填写密钥字符串，留空则使用其他密钥来源。
 - `api_key_env`：密钥环境变量**名称**，例如 `DEEPSEEK_API_KEY`。优先级：非空环境变量 → 非空 `api_key`。
 - `timeout_seconds`：1–120 秒。超时或非法输出由本地策略执行当次动作，并明确标记「备用」。
-- `parameters`：按供应商支持程度填写 `temperature`、`max_tokens` / `max_completion_tokens`（二选一）、`reasoning_effort`、`thinking`、`response_format`。
+- `parameters`：按供应商支持程度填写 `temperature`、`max_tokens` / `max_completion_tokens`（二选一）、`reasoning_effort`、`thinking`、`response_format`。两个 token 参数不做本地数值或类型校验，按 JSON 原值传递，由供应商接口判断是否有效。
 
 DeepSeek 模板使用 `https://api.deepseek.com` 和 `deepseek-flash`。在 `~/.riverhush/config.json` 的 `opponents.deepseek` 中直接添加：
 
