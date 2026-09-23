@@ -156,3 +156,18 @@ test('LAN HTTP providers validate and work for both discovery and model decision
     assert.equal(targets.length, 2);
   } finally { t.mock.restoreAll(); server.closeAllConnections(); server.close(); await once(server, 'close'); }
 });
+
+
+test('token limits accept provider-sized budgets and reject invalid numbers', () => {
+  for (const key of ['max_tokens', 'max_completion_tokens']) {
+    const config = migrateModelConfig(structuredClone(DEFAULT_CONFIG));
+    for (const value of [1, 16001, 65536, 384000]) {
+      config.opponents.llm.parameters = { [key]: value };
+      assert.equal(validateModelConfig(config), config);
+    }
+    for (const value of [0, -1, 1.5, '65536', null, true, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      config.opponents.llm.parameters = { [key]: value };
+      assert.throws(() => validateModelConfig(config), /须为正整数/);
+    }
+  }
+});
