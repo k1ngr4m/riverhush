@@ -132,12 +132,16 @@ test('config validates without overwriting valid config', () => {
 
 test('model protocol, privacy, invalid output and HTTP errors', async () => {
   const seen = []; let status = 200;
+  const usage = { prompt_tokens: 431, completion_tokens: 800, total_tokens: 1231,
+    completion_tokens_details: { reasoning_tokens: 773 }, prompt_cache_hit_tokens: 256, prompt_cache_miss_tokens: 175 };
+  let responseUsage = usage;
+  const folder = temp(), file = path.join(folder, 'usage.sqlite3');
   const server = http.createServer(async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
     const body = JSON.parse(Buffer.concat(chunks).toString()); const view = JSON.parse(body.messages[1].content); seen.push(view);
     const decision = { action: seen.length === 1 ? 'check' : 'raise', amount: 999999, reason: '简短摘要' };
     res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(decision) } }] }));
+    res.end(JSON.stringify({ usage: responseUsage, choices: [{ message: { content: JSON.stringify(decision) } }] }));
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   try {
@@ -145,9 +149,23 @@ test('model protocol, privacy, invalid output and HTTP errors', async () => {
     const h = new Hand(); h.act({ action: 'call' }); const result = await choose(h, profile);
     assert.equal(result.source, 'llm'); assert.deepEqual(seen[0].hole, h.hole[1]);
     for (const card of h.hole[0]) assert.ok(!JSON.stringify(seen[0]).includes(card));
-    assert.equal((await choose(h, profile)).source, 'fallback');
-    status = 401; const failure = await choose(h, profile); assert.equal(failure.error, '模型接口 HTTP 401');
-  } finally { server.close(); await once(server, 'close'); }
+    assert.deepEqual(result.usage, usage);
+    const failureWithUsage = await choose(h, profile);
+    assert.equal(failureWithUsage.source, 'fallback'); assert.deepEqual(failureWithUsage.usage, usage);
+    h.act(result);
+    h.act(failureWithUsage);
+    let store = new Store(file);
+    store.save(makeRecord(h)); store.close(); store = new Store(file);
+    try {
+      const saved = store.get(h.id);
+      assert.deepEqual(saved.hand.actions.slice(-2).map(a => a.usage), [usage, usage]);
+      assert.deepEqual(Hand.restore(saved.hand).dump(), h.dump());
+      assert.ok(h.view(h.actor ?? 0).history.every(a => !('usage' in a)));
+    } finally { store.close(); }
+    responseUsage = undefined;
+    assert.equal((await choose(h, profile)).usage, null);
+    status = 401; const failure = await choose(h, profile); assert.equal(failure.error, '模型接口 HTTP 401'); assert.equal(failure.usage, null);
+  } finally { server.close(); await once(server, 'close'); fs.rmSync(folder, { recursive: true }); }
 });
 
 test('default CLI works outside project directory and resumes without Python', async () => {

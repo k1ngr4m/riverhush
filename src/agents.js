@@ -112,6 +112,7 @@ export async function choose(hand, profile) {
   const view = hand.view(hand.actor);
   if (profile.provider === 'baseline') return baseline(view, { type: profile.type || 'profile' });
   const started = Date.now();
+  let usage = null;
   try {
     let key = (process.env[profile.api_key_env] || '').trim();
     if (!key) key = (profile.api_key || '').trim();
@@ -123,16 +124,17 @@ export async function choose(hand, profile) {
     const body = { ...profile.parameters, model: profile.model, messages: [
       { role: 'system', content: system }, { role: 'user', content: JSON.stringify(view) }] };
     const result = await chatRequest(profile.base_url.replace(/\/+$/, '') + '/chat/completions', body, key, profile.timeout_seconds, profile.accountMode);
+    if (result?.usage && typeof result.usage === 'object' && !Array.isArray(result.usage)) usage = result.usage;
     const content = result.choices[0].message.content.trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
     const decision = JSON.parse(content);
     hand.validate(decision.action, decision.amount);
     if (typeof (decision.reason ?? '') !== 'string') throw Error('reason 必须为文本');
     return { action: decision.action, amount: decision.amount ?? null, source: 'llm', reason: (decision.reason || '').slice(0, 1000),
-      model: profile.model, latency_ms: Date.now() - started };
+      model: profile.model, usage, latency_ms: Date.now() - started };
   } catch (e) {
     const error = /^模型接口 HTTP \d+$/.test(e.message) ? e.message :
       e.message === '未配置 API Key' ? e.message : '模型超时、连接或响应校验失败';
-    return { ...baseline(view, { type: profile.type || 'profile' }), source: 'fallback', error, latency_ms: Date.now() - started };
+    return { ...baseline(view, { type: profile.type || 'profile' }), source: 'fallback', error, usage, latency_ms: Date.now() - started };
   }
 }
 export async function jevAdvice(hand, profile, accountMode = false) {
