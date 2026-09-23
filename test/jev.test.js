@@ -23,7 +23,7 @@ test('Jev protocol, legal sizing, privacy, errors, web configuration and CLI hel
     if (mode === 'timeout') return;
     if (mode === 'http') { res.writeHead(401); res.end('private-jev-key'); return; }
     const keys = Object.keys(body.questions.action.criteria), choice = keys.at(-1);
-    const answer = { type: 'choice', choice, confidence: 0.8, probabilities: Object.fromEntries(keys.map(k => [k, k === choice ? 1 : 0])) };
+    const answer = { type: 'choice', choice, confidence: 0.8, probabilities: Object.fromEntries(keys.map(k => [k, k === choice ? 0.7 : k === keys[0] ? 0.3 : 0])) };
     if (mode === 'choice') answer.choice = 'raise_999999';
     if (mode === 'confidence') answer.confidence = 2;
     if (mode === 'probabilities') delete answer.probabilities[choice];
@@ -38,6 +38,10 @@ test('Jev protocol, legal sizing, privacy, errors, web configuration and CLI hel
     const h = new Hand(), before = h.dump();
     const result = await jevAdvice(h, p);
     assert.equal(result.action, 'raise'); assert.equal(result.amount, h.legal().raise_max);
+    assert.equal(result.alternatives.length, Object.keys(seen[0].body.questions.action.criteria).length);
+    assert.deepEqual(result.alternatives[0], { action: 'raise', amount: h.legal().raise_max, probability: 0.7 });
+    assert.equal(result.alternatives[1].probability, 0.3);
+    assert.ok(result.alternatives.some(option => option.probability === 0));
     assert.equal(result.confidence, 0.8); assert.deepEqual(h.dump(), before);
     assert.equal(seen[0].url, '/v1/systemone'); assert.equal(seen[0].key, 'Bearer private-jev-key');
     assert.equal(seen[0].body.model, 'jev-latest');
@@ -78,6 +82,14 @@ test('Jev protocol, legal sizing, privacy, errors, web configuration and CLI hel
     };
     const n = seen.length, output = await run(' HELP \nhelp\nq\n');
     assert.equal(seen.length, n + 2); assert.match(output, /Jev 建议：raise/); assert.match(output, /80.0%（不是胜率）/);
+    assert.match(output, /候选动作概率/);
+    assert.match(output, /  raise \d+ · 70.0%/);
+    assert.match(output, / · 30.0%/); assert.match(output, / · 0.0%/);
+    saved.config.language = 'en'; await save(saved.config);
+    const english = await run('help\nq\n');
+    assert.match(english, /Candidate action probabilities/);
+    assert.match(english, /  raise \d+ · 70.0%/);
+    saved.config.language = 'zh'; await save(saved.config);
     assert.equal(store.all()[0].hand.actions.length, 0);
     assert.ok(!JSON.stringify(store.all()).includes(p.api_key));
     mode = 'http'; assert.match(await run('help\nq\n'), /Jev 建议不可用：模型接口 HTTP 401/);

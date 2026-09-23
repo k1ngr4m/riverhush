@@ -132,6 +132,8 @@ async function play(options, config, configFile, store) {
               const advice = await jevAdvice(h, config.jev, Boolean(options.user));
               console.log(t(`Jev 建议：${advice.action}${advice.amount !== null ? ' ' + advice.amount + '（本轮总投入筹码）' : ''} · 置信度 ${(advice.confidence * 100).toFixed(1)}%（不是胜率）`,
                 `Jev advice: ${advice.action}${advice.amount !== null ? ' ' + advice.amount + ' (total street chips)' : ''} · Confidence ${(advice.confidence * 100).toFixed(1)}% (not win probability)`));
+              console.log(t('候选动作概率（不是胜率；加注数额为本轮总投入筹码）：', 'Candidate action probabilities (not win probabilities; raises are total street chips):'));
+              for (const option of advice.alternatives) console.log(`  ${option.action}${option.amount !== null ? ' ' + option.amount : ''} · ${(option.probability * 100).toFixed(1)}%`);
             } catch (e) { console.log(t('Jev 建议不可用：', 'Jev advice unavailable: ') + displayError(e.message)); }
             continue;
           }

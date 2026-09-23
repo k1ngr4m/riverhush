@@ -166,7 +166,9 @@ export async function jevAdvice(hand, profile, accountMode = false) {
         Math.abs(Object.values(answer.probabilities).reduce((a, b) => a + b, 0) - 1) > 0.02) throw Error('Invalid Jev response');
     const decision = choices[answer.choice];
     hand.validate(decision.action, decision.amount);
-    return { ...decision, confidence: answer.confidence };
+    return { ...decision, confidence: answer.confidence,
+      alternatives: Object.entries(choices).map(([id, d]) => ({ ...d, probability: answer.probabilities[id] }))
+        .sort((a, b) => b.probability - a.probability) };
   } catch (e) {
     throw Error(/^模型接口 HTTP \d+$/.test(e.message) ? e.message : '模型超时、连接或响应校验失败');
   }
