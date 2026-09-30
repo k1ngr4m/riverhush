@@ -20,7 +20,7 @@ $('#auth-form').onsubmit = async event => {
     const response = await fetch('/api/auth/' + (register ? 'register' : 'login'), { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Riverhush-Auth': '1' }, body: JSON.stringify({ username: $('#username').value, password: $('#password').value }) });
     const data = await response.json();
     if (!response.ok) throw Error(data.error || '登录失败，请重试');
-    location.replace('/');
+    location.replace(location.pathname === '/rooms' ? '/rooms' + location.search : '/');
   } catch (e) { error.textContent = e.message; error.hidden = false; }
   finally { submit.disabled = false; $('#auth-toggle').disabled = false; }
 };

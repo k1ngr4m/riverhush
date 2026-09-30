@@ -7,6 +7,7 @@ import { RANKS, Hand, publicRecord, recordFor, nextRecord } from './engine.js';
 import { ROOT, Store, dbPath, loadConfig, saveConfig, profileFor, acquireLock } from './storage.js';
 
 import { Accounts, SESSION_SECONDS } from './accounts.js';
+import { Rooms } from './rooms.js';
 
 import { restoreJevKey, HIDDEN_KEY, loadAccountConfig, saveAccountConfig, resolveModels } from './model-config.js';
 
@@ -165,7 +166,7 @@ export function createServer(store, configFile, { publicOrigin = process.env.RIV
     const url = new URL(publicOrigin);
     if (!['http:', 'https:'].includes(url.protocol) || url.origin !== publicOrigin) throw Error('RIVERHUSH_PUBLIC_ORIGIN 须为完整来源地址，末尾无斜杠');
   }
-  const home = path.dirname(configFile), accounts = new Accounts(home), workspaces = new Map();
+  const home = path.dirname(configFile), accounts = new Accounts(home), workspaces = new Map(), rooms = new Rooms(home);
   const secure = publicOrigin.startsWith('https:') ? '; Secure' : '';
   const cookie = (value, age) => `riverhush_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure}`;
   const server = http.createServer(async (req, res) => {
@@ -204,7 +205,35 @@ export function createServer(store, configFile, { publicOrigin = process.env.RIV
         const files = { '/': ['auth.html', 'text/html'], '/auth': ['auth.html', 'text/html'], '/auth.js': ['auth.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
         const [file, type] = files[route]; send(200, fs.readFileSync(path.join(ROOT, 'web', file)), type + '; charset=utf-8'); return;
       }
+      if (req.method === 'GET' && route === '/rooms') {
+        send(200, fs.readFileSync(path.join(ROOT, 'web', session ? 'rooms.html' : 'auth.html')), 'text/html; charset=utf-8'); return;
+      }
       if (!session) { send(401, { error: '请先登录' }); return; }
+      if (req.method === 'GET' && ['/rooms.js', '/rooms.css'].includes(route)) {
+        send(200, fs.readFileSync(path.join(ROOT, 'web', route.slice(1))), route.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8'); return;
+      }
+      if (route === '/api/rooms' || route.startsWith('/api/rooms/')) {
+        if (req.method === 'GET') {
+          rooms.tick();
+          if (route === '/api/rooms') send(200, { rooms: rooms.list(session), archives: rooms.archives(session), username: session.username });
+          else if (route === '/api/rooms/state') send(200, rooms.view(rooms.get(url.searchParams.get('code')), session));
+          else if (route === '/api/rooms/history') send(200, rooms.history(url.searchParams.get('code'), session));
+          else send(404, { error: '接口不存在' });
+        } else if (req.method === 'POST') {
+          if (req.headers['x-riverhush-auth'] !== '1' || (req.headers.origin && req.headers.origin !== expectedOrigin)) { send(403, { error: '请求来源无效' }); return; }
+          const chunks = []; let length = 0;
+          for await (const chunk of req) {
+            length += chunk.length;
+            if (length > 4096) { send(413, { error: '请求过大' }); return; }
+            chunks.push(chunk);
+          }
+          let body;
+          try { body = JSON.parse(Buffer.concat(chunks).toString()); } catch { throw Error('请求不是有效 JSON'); }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) throw Error('请求格式无效');
+          send(200, rooms.command(session, route.slice('/api/rooms/'.length), body));
+        } else send(405, { error: '不支持此请求方法' });
+        return;
+      }
       if (!workspaces.has(session.id)) {
         const file = path.join(home, 'users', session.id, 'config.json');
         const config = loadAccountConfig(file);
@@ -217,6 +246,10 @@ export function createServer(store, configFile, { publicOrigin = process.env.RIV
       if (!res.headersSent) send(e.status || (e.code ? 500 : 400), { error: e.code ? '账号或数据操作失败，请检查服务器日志和权限' : e.message });
     }
   });
-  server.once('close', () => { for (const workspace of workspaces.values()) workspace.store.close(); accounts.close(); });
+  const roomTimer = setInterval(() => {
+    try { rooms.tick(); } catch (e) { console.error('好友房自动行动失败:', e.message); }
+  }, 500);
+  roomTimer.unref();
+  server.once('close', () => { clearInterval(roomTimer); rooms.close(); for (const workspace of workspaces.values()) workspace.store.close(); accounts.close(); });
   return server;
 }

@@ -196,14 +196,21 @@ async function web(options, store, configFile) {
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     players: { type: 'string' }, opponent: { type: 'string' }, hands: { type: 'string', default: '20' }, resume: { type: 'boolean' }, 'new-session': { type: 'boolean' },
+    server: { type: 'string' }, register: { type: 'boolean' }, seconds: { type: 'string' },
+    'small-blind': { type: 'string' }, 'big-blind': { type: 'string' }, stack: { type: 'string' },
     home: { type: 'string' }, user: { type: 'string' }, port: { type: 'string' }, 'no-open': { type: 'boolean' }, foreground: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, seed: { type: 'string', default: '42' },
   } });
   if (values.version) { console.log('riverhush ' + JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version); return; }
   if (values.help) {
-    console.log(`听河 · Riverhush · CLI 德州与本地复盘\n\nriverhush                         在终端与默认模型对战\nriverhush --opponent deepseek      选择对手\nriverhush --resume                 继续已保存对局\nriverhush web                     启动并打开网页对局与复盘\nriverhush web --port 8090          指定端口\nriverhush web --no-open            只启动服务\nriverhush web --foreground         跳过 systemd，临时前台运行\nriverhush models                  列出对手\nriverhush demo --hands 12          生成演示数据\nriverhush export hands.json        导出记录（不会覆盖已有文件）\nriverhush migrate /旧项目目录      导入旧配置和数据库\n\n选项：--user 用户名（使用对应网页账号数据）、--new-session（重置筹码开新桌）、--players 6（2–9 人）、--hands 20、--home /数据目录\n数据默认保存在 ~/.riverhush，可用 RIVERHUSH_HOME 覆盖。\n对局中输入 help 调用 Jev 决策助手；请先在网页「模型与策略」配置，并用 --user 用户名启动 CLI。`); return;
+    console.log(`听河 · Riverhush · CLI 德州与本地复盘\n\nriverhush                         在终端与默认模型对战\nriverhush --opponent deepseek      选择对手\nriverhush --resume                 继续已保存对局\nriverhush room 房间码 --server 地址 --user 用户名   加入真人好友房\nriverhush room create --server 地址 --user 用户名   创建真人好友房\nriverhush room --server 地址 --user 用户名          返回自己的好友房\nriverhush web                     启动并打开网页对局与复盘\nriverhush web --port 8090          指定端口\nriverhush web --no-open            只启动服务\nriverhush web --foreground         跳过 systemd，临时前台运行\nriverhush models                  列出对手\nriverhush demo --hands 12          生成演示数据\nriverhush export hands.json        导出记录（不会覆盖已有文件）\nriverhush migrate /旧项目目录      导入旧配置和数据库\n\n选项：--user 用户名（使用对应网页账号数据）、--new-session（重置筹码开新桌）、--players 6（2–9 人）、--hands 20、--home /数据目录\n好友房：--register 注册账号；建房可用 --players、--seconds（默认60）、--small-blind、--big-blind、--stack。\n好友房服务器：--server 或 RIVERHUSH_SERVER，默认 http://127.0.0.1:7006；密码交互输入。\n数据默认保存在 ~/.riverhush，可用 RIVERHUSH_HOME 覆盖。\n对局中输入 help 调用 Jev 决策助手；请先在网页「模型与策略」配置，并用 --user 用户名启动 CLI。`); return;
   }
   const command = positionals[0] || 'play';
+  if (command === 'room') {
+    if (positionals.length > 2) throw Error('用法：riverhush room [房间码|create] --server 地址 --user 用户名');
+    const { playRoom } = await import('../src/room-cli.js');
+    await playRoom(values, positionals[1], parseAction, close => { cleanup = close; }); return;
+  }
   if (!['play', 'web', 'models', 'demo', 'export', 'migrate'].includes(command)) throw Error('未知命令，使用 riverhush --help');
   if (positionals.length > (['export', 'migrate'].includes(command) ? 2 : 1)) throw Error('命令参数过多，使用 riverhush --help');
   if (command === 'web' && process.platform === 'linux' && !process.env.INVOCATION_ID && !values.foreground &&

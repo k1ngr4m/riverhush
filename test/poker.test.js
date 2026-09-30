@@ -190,7 +190,8 @@ test('CLI discards unfinished hands only after two confirmations', async () => {
   try {
     const config = loadConfig(file); config.language = 'en'; saveConfig(file, config);
     assert.equal((await cli(['--home', folder, '--hands', '1'], 'f\n')).code, 0);
-    assert.equal((await cli(['--home', folder], 'q\n')).code, 0);
+    // Keep the human first to act; a random AI fold must not consume the queued q.
+    assert.equal((await cli(['--home', folder, '--new-session'], 'q\n')).code, 0);
     store = new Store(dbPath(config, file));
     const original = store.all(), pending = original.find(r => !r.hand.done), completed = original.find(r => r.hand.done);
     for (const input of ['', '\n', 'yes\n', 'd\n', 'd\nno\n', 'd\n\n']) {
@@ -198,7 +199,7 @@ test('CLI discards unfinished hands only after two confirmations', async () => {
       assert.equal(cancelled.code, 1, cancelled.stderr);
       assert.deepEqual(store.all(), original);
     }
-    const discarded = await cli(['--home', folder, '--hands', '1'], 'd\nyes\nq\n');
+    const discarded = await cli(['--home', folder, '--new-session', '--hands', '1'], 'd\nyes\nq\n');
     assert.equal(discarded.code, 0, discarded.stderr);
     assert.match(discarded.stdout, /Type yes to confirm/);
     assert.match(discarded.stdout, /Unfinished game discarded/);
@@ -210,7 +211,7 @@ test('CLI discards unfinished hands only after two confirmations', async () => {
     assert.equal(resumed.code, 0, resumed.stderr);
     assert.doesNotMatch(resumed.stdout, /Type yes to confirm/);
     config.language = 'zh'; saveConfig(file, config);
-    const chinese = await cli(['--home', folder, '--hands', '1'], 'd\nyes\nq\n');
+    const chinese = await cli(['--home', folder, '--new-session', '--hands', '1'], 'd\nyes\nq\n');
     assert.equal(chinese.code, 0, chinese.stderr);
     assert.match(chinese.stdout, /输入 yes 确认/);
     assert.match(chinese.stdout, /已放弃未完成对局/);
@@ -648,10 +649,12 @@ test('continuous table keeps settled chips, handles short blinds and stops at bu
   assert.throws(()=>nextRecord(bust),/输光/);
   const folder=temp(), file=path.join(folder,'config.json'), config=loadConfig(file), store=new Store(dbPath(config,file));
   try {
-    store.save(original);
+    // Rotate the next hand to the human so q always leaves an unfinished hand.
+    const finished=new Hand({stack:2500,smallBlind:10,bigBlind:20,button:1});finished.act({action:'fold'});
+    store.save(makeRecord(finished));
     const run=await cli(['--home',folder,'--hands','1'],'q\n');assert.equal(run.code,0,run.stderr);
     const pending=store.all().find(r=>!r.hand.done);
-    assert.deepEqual(pending.hand.starting,h.stacks);assert.equal(pending.session,original.session);
+    assert.deepEqual(pending.hand.starting,finished.stacks);assert.equal(pending.session,original.session);
     store.discard(pending.hand.id);
     const fresh=await cli(['--home',folder,'--new-session','--hands','1'],'q\n');assert.equal(fresh.code,0,fresh.stderr);
     assert.deepEqual(store.all().find(r=>!r.hand.done).hand.starting,[2500,2500]);
