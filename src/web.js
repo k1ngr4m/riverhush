@@ -1,13 +1,13 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { openingMix, review, choose, listModels } from './agents.js';
 import { RANKS, Hand, publicRecord, recordFor, nextRecord } from './engine.js';
-import { ROOT, Store, dbPath, loadConfig, saveConfig, profileFor, acquireLock } from './storage.js';
+import { Store, dbPath, loadConfig, saveConfig, profileFor, acquireLock } from './storage.js';
 
 import { Accounts, SESSION_SECONDS } from './accounts.js';
 import { Rooms } from './rooms.js';
+import { sendWebAsset } from './web-assets.js';
 
 import { restoreJevKey, HIDDEN_KEY, loadAccountConfig, saveAccountConfig, resolveModels } from './model-config.js';
 
@@ -101,10 +101,8 @@ export function createGameServer(store, configFile, { publicOrigin = '', account
     try {
       const url = new URL(req.url, 'http://' + req.headers.host), query = url.searchParams;
       if (req.method === 'GET') {
-        const staticFiles = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
-        if (Object.hasOwn(staticFiles, url.pathname)) {
-          const [name, mime] = staticFiles[url.pathname]; send(200, fs.readFileSync(path.join(ROOT, 'web', name)), mime + '; charset=utf-8');
-        } else if (url.pathname === '/api/identity') send(200, { app: 'riverhush', configFile });
+        if (sendWebAsset(res, url.pathname)) return;
+        if (url.pathname === '/api/identity') send(200, { app: 'riverhush', configFile });
         else if (url.pathname === '/api/bootstrap') send(200, { token, user: req.account ? { username: req.account.username } : null, strategies: strategyPresets, config: publicConfig(readConfig()), hands: summaries(store) });
         else if (/^\/api\/providers\/[a-zA-Z0-9_-]+\/models$/.test(url.pathname) && accountMode) {
           const id = url.pathname.split('/')[3], config = readConfig();
@@ -201,17 +199,12 @@ export function createServer(store, configFile, { publicOrigin = process.env.RIV
         res.setHeader('Set-Cookie', cookie(result.token, SESSION_SECONDS)); send(200, { user: result.user }); return;
       }
       if (req.method === 'GET' && route === '/api/identity') { send(200, { app: 'riverhush', configFile }); return; }
-      if (req.method === 'GET' && ['/auth', '/auth.js', '/style.css', '/'].includes(route) && (!session || route !== '/')) {
-        const files = { '/': ['auth.html', 'text/html'], '/auth': ['auth.html', 'text/html'], '/auth.js': ['auth.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
-        const [file, type] = files[route]; send(200, fs.readFileSync(path.join(ROOT, 'web', file)), type + '; charset=utf-8'); return;
-      }
-      if (req.method === 'GET' && route === '/rooms') {
-        send(200, fs.readFileSync(path.join(ROOT, 'web', session ? 'rooms.html' : 'auth.html')), 'text/html; charset=utf-8'); return;
+      if (req.method === 'GET') {
+        if (route === '/auth' || (!session && ['/', '/rooms'].includes(route))) { sendWebAsset(res, '/auth'); return; }
+        if (route.startsWith('/_next/static/') && sendWebAsset(res, route)) return;
       }
       if (!session) { send(401, { error: '请先登录' }); return; }
-      if (req.method === 'GET' && ['/rooms.js', '/rooms.css'].includes(route)) {
-        send(200, fs.readFileSync(path.join(ROOT, 'web', route.slice(1))), route.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8'); return;
-      }
+      if (req.method === 'GET' && sendWebAsset(res, route)) return;
       if (route === '/api/rooms' || route.startsWith('/api/rooms/')) {
         if (req.method === 'GET') {
           rooms.tick();

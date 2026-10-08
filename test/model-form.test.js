@@ -23,7 +23,7 @@ test('web model form adds, edits, selects default and retains valid config on er
       catch(e){return {ok:false,json:async()=>({error:e.message})};}
     }
   });
-  vm.runInContext(fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8'),context);
+  vm.runInContext(fs.readFileSync(new URL('../web/public/app.js',import.meta.url),'utf8'),context);
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(element('#play-player-types').innerHTML,/value="llm"/);
   assert.doesNotMatch(element('#play-player-types').innerHTML,/value="tag"/);
@@ -123,7 +123,7 @@ test('account form saves providers before models, selects discovered models, and
       } catch (e) { return { ok: false, json: async () => ({ error: e.message }) }; }
     }
   });
-  vm.runInContext(fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(new URL('../web/public/app.js', import.meta.url), 'utf8'), context);
   await new Promise(resolve => setImmediate(resolve));
   const submit = selector => element(selector).onsubmit({ preventDefault(){} });
   assert.equal(element('#fetch-models').disabled, true);

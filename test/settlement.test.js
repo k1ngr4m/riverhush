@@ -34,7 +34,7 @@ test('settlement selects five winning cards, including kickers, ties and side po
 });
 
 test('settlement markup highlights winning cards only at the final step', () => {
-  const source = fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
+  const source = fs.readFileSync(new URL('../web/public/app.js',import.meta.url),'utf8');
   const context = vm.createContext({});
   vm.runInContext(source.slice(0,source.indexOf('function renderOpponents')),context);
   vm.runInContext(`

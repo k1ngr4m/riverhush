@@ -12,18 +12,28 @@
   "files": [
     "bin/",
     "src/",
-    "web/",
+    "web/out/",
     "config.example.json",
     "README.md"
   ],
   "scripts": {
     "start": "node bin/riverhush.js",
     "web": "node bin/riverhush.js web",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "build": "next build web",
+    "prepack": "npm run build"
   },
   "license": "UNLICENSED",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.3.3",
+    "lucide-react": "1.52.0",
+    "next": "16.4.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "tailwindcss": "4.3.3"
   }
 }

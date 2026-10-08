@@ -4,7 +4,7 @@
 
 **`riverhush` 在终端与 LLM 打德州，`riverhush web` 启动并打开网页对战、学习和复盘。**
 
-Node.js 24.9+，没有第三方运行依赖，不需要 Python、构建前端或单独安装数据库。
+Node.js 24.9+。Web 使用 Next.js / React、Tailwind CSS 4.3.3 和 Lucide 图标，构建为静态页面，由现有 Node API 服务提供。发布包包含构建产物，使用者不需要构建前端或单独安装数据库。
 
 ## 全局安装
 
@@ -17,6 +17,7 @@ npm install -g @k1ngr4m/riverhush
 也可以在项目目录打包安装：
 
 ```sh
+npm ci
 npm pack
 npm install -g ./k1ngr4m-riverhush-1.2.0.tgz
 ```
@@ -344,10 +345,16 @@ riverhush export hands.json          # 不覆盖同名文件
 ## 开发与检查
 
 ```sh
+npm ci
+npm run build
 npm test
 npm start
 npm run web
 ```
+
+Web 源码在 `web/pages/`，样式入口为 `web/globals.css`；修改后运行 `npm run build` 并刷新浏览器。Next.js 静态导出位于 `web/out/`，`npm pack` 自动构建，Docker 使用多阶段构建。Next.js、React、Tailwind 和 Lucide 仅用于构建，运行时沿用原来的 Node 服务、账号校验与 SQLite。
+
+登录/注册使用 React 状态与事件。练习、复盘、设置和好友房页面使用 JSX，暂时复用 `web/public/` 中的 DOM 控制器，保留现有业务行为；这些页面使用整页导航，不混用 React 状态与控制器管理同一动态区域。后续改动相应功能时，再逐块迁移其状态与渲染。
 
 测试覆盖牌型和行动顺序、下注校验、1,000 手随机对局筹码守恒、全押结算、持久化续局、旧数据迁移、模型端点模拟、隐藏信息、CLI 跨目录运行，以及 Web 启动和保存。测试不调用外部 API。
 

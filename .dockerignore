@@ -8,3 +8,6 @@
 !src/**
 !web/
 !web/**
+!package-lock.json
+web/.next/
+web/out/
